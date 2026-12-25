@@ -1,0 +1,12 @@
+# Repository-wide line-ending policy. Shell scripts MUST stay LF: a CRLF
+# shebang breaks `bash scripts/...` on every Linux CI runner.
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.jar binary
+*.aar binary
+*.png binary
+*.jpg binary
+*.webp binary
+*.keystore binary
+*.jks binary

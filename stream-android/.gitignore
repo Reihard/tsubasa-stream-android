@@ -1,0 +1,23 @@
+.upstream/
+.gradle/
+.idea/
+.kotlin/
+**/build/
+local.properties
+app/libs/emulator-enabled
+dist/
+*.apk
+*.aab
+*.jks
+*.p12
+*.keystore
+*.pem
+*.toml
+*.log
+*.env
+*.iml
+__pycache__/
+
+# The pinned Go core binding and its license bundle are part of the source tree
+# (app/libs/yamabiko.aar, app/libs/core-version.txt, app/libs/licenses/**).
+# Only the generated emulator flag above is ignored.

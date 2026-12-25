@@ -1,0 +1,1109 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034,SC2115  # globals are read by the sourced deploy script; TEST_ROOT is mktemp-created
+# Offline tests for deploy-tsubasa-stream.sh.
+#
+# Run as root on Linux/WSL:
+#   sudo bash server/tests/test-deploy-tsubasa-stream.sh
+#
+# Everything the script would change is redirected under a temporary directory.
+# systemctl, nft, ss, ip, sysctl, apt-get, curl and wget are shell-function
+# stubs that only touch files under the temporary root. qrencode (real encoder),
+# zbarimg (real decoder, optional but expected here) and python3 are used to
+# verify the client TOML and the enrollment QR round-trip. No host interface,
+# route, nftables table, sysctl value, service or credential file is touched.
+
+set -euo pipefail
+umask 077
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT="$HERE/../deploy-tsubasa-stream.sh"
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+    echo "run as root: sudo bash $0" >&2
+    exit 77
+fi
+for tool in bash awk sed grep sha256sum mktemp stat od qrencode python3 tar; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "missing required test tool: $tool" >&2; exit 77; }
+done
+REAL_QRENCODE="$(type -P qrencode)"
+HAVE_ZBAR=0
+if command -v zbarimg >/dev/null 2>&1; then HAVE_ZBAR=1; fi
+
+TEST_ROOT="$(mktemp -d /tmp/tsubasa-stream-test.XXXXXX)"
+chmod 700 "$TEST_ROOT"
+trap 'rm -rf -- "$TEST_ROOT"' EXIT
+FAKE="$TEST_ROOT/fake"
+mkdir -p "$FAKE"
+CALLS="$FAKE/calls.log"
+
+# ---- load the script under test ---------------------------------------------
+# shellcheck source=../deploy-tsubasa-stream.sh
+source "$SCRIPT"
+
+# ---- redirect every managed path into the temporary root --------------------
+OPT_ROOT="$TEST_ROOT/opt/tsubasa"
+TSUBASA_DIR="$OPT_ROOT/tsubasa-stream"
+TSUBASA_BIN="$TSUBASA_DIR/tsubasa-tun"
+TSUBASA_LICENSE="$TSUBASA_DIR/LICENSE"
+TSUBASA_NOTICE="$TSUBASA_DIR/NOTICE"
+STATE_DIR="$TEST_ROOT/etc/tsubasa-stream"
+STATE_FILE="$STATE_DIR/state"
+PEERS_FILE="$STATE_DIR/peers.toml"
+DEVICE_DIR="$STATE_DIR/devices"
+NFT_FILE="$STATE_DIR/nftables.nft"
+SYSCTL_FILE="$TEST_ROOT/etc/sysctl.d/99-tsubasa-stream.conf"
+SYSTEMD_DIR="$TEST_ROOT/etc/systemd/system"
+TSUBASA_UNIT="$SYSTEMD_DIR/tsubasa-stream.service"
+FIREWALL_UNIT="$SYSTEMD_DIR/tsubasa-stream-firewall.service"
+DEFAULT_OUT_DIR="$TEST_ROOT/root/tsubasa-stream-configs"
+OUT_DIR="$DEFAULT_OUT_DIR"
+TUN_DEVICE="$TEST_ROOT/dev/net/tun"
+NFT_BIN="/usr/sbin/nft"
+
+# Test-only fake binary standing in for the pinned tsubasa-tun 310.34. The
+# real pins remain unchanged in the script; tests override the expected hash
+# after sourcing so the installer's SHA-256 verification path is exercised.
+FAKE_BIN="$TEST_ROOT/fake/tsubasa-tun"
+cat >"$FAKE_BIN" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+    -version) echo "tsubasa-tun 310.34 (wire protocol 2; go1.27.3 linux/amd64; test fake)" ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod 755 "$FAKE_BIN"
+FAKE_BIN_SHA="$(sha256sum "$FAKE_BIN" | awk '{print $1}')"
+
+FAKE_BIN2="$TEST_ROOT/fake/tsubasa-tun-v2"
+cat >"$FAKE_BIN2" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+    -version) echo "tsubasa-tun 310.34 (wire protocol 2; go1.27.3 linux/amd64; test fake v2)" ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod 755 "$FAKE_BIN2"
+FAKE_BIN2_SHA="$(sha256sum "$FAKE_BIN2" | awk '{print $1}')"
+
+FAKE_BIN3="$TEST_ROOT/fake/tsubasa-tun-v3"
+cat >"$FAKE_BIN3" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+    -version) echo "tsubasa-tun 310.34 (wire protocol 2; go1.27.3 linux/amd64; test fake v3)" ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod 755 "$FAKE_BIN3"
+FAKE_BIN3_SHA="$(sha256sum "$FAKE_BIN3" | awk '{print $1}')"
+
+TSUBASA_TUN_SHA256_AMD64="$FAKE_BIN_SHA"
+TSUBASA_TUN_SHA256_ARM64="$FAKE_BIN_SHA"
+TSUBASA_ARCHIVE_SHA256_AMD64=""
+TSUBASA_ARCHIVE_SHA256_ARM64=""
+
+# ---- test stubs --------------------------------------------------------------
+_svc_start() {
+    local unit="$1" line port
+    if [[ "$unit" == "tsubasa-stream-firewall.service" ]]; then
+        nft -f "$NFT_FILE" || return 1
+    elif [[ "$unit" == "tsubasa-stream.service" ]]; then
+        line="$(grep -m1 '^ExecStart=' "$TSUBASA_UNIT" 2>/dev/null || true)"
+        port="$(printf '%s\n' "$line" | grep -oE -- '-listen 0\.0\.0\.0:[0-9]+' | head -1 | cut -d: -f2 || true)"
+        [[ -n "$port" ]] || return 1
+        printf '%s\n' "$port" >"$FAKE/tsubasa_port"
+        : >"$FAKE/tsubasa_tun"
+    fi
+    printf 'active\n' >"$FAKE/units/$unit"
+}
+
+_svc_stop() {
+    local unit="$1"
+    if [[ "$unit" == "tsubasa-stream-firewall.service" ]]; then
+        nft delete table inet tsubasa_stream >/dev/null 2>&1 || true
+    elif [[ "$unit" == "tsubasa-stream.service" ]]; then
+        rm -f "$FAKE/tsubasa_port" "$FAKE/tsubasa_tun"
+    fi
+    printf 'inactive\n' >"$FAKE/units/$unit"
+}
+
+systemctl() {
+    printf 'systemctl %s\n' "$*" >>"$CALLS"
+    local action="${1:-}" unit raw="$*"
+    shift || true
+    unit="${*: -1}"
+    case "$action" in
+        daemon-reload) return 0 ;;
+        is-active)
+            [[ "$(cat "$FAKE/units/$unit" 2>/dev/null || echo inactive)" == active ]]
+            return
+            ;;
+        is-enabled) [[ -f "$FAKE/enabled/$unit" ]]; return ;;
+        enable)
+            : >"$FAKE/enabled/$unit"
+            return 0
+            ;;
+        disable)
+            rm -f "$FAKE/enabled/$unit"
+            if [[ " $raw " == *" --now "* ]]; then _svc_stop "$unit"; fi
+            return 0
+            ;;
+        start)
+            if [[ -f "$FAKE/fail_systemctl_start_$unit" ]]; then
+                rm -f "$FAKE/fail_systemctl_start_$unit"
+                return 1
+            fi
+            _svc_start "$unit"
+            return
+            ;;
+        restart)
+            _svc_stop "$unit"
+            if [[ -f "$FAKE/fail_systemctl_restart_$unit" ]]; then
+                rm -f "$FAKE/fail_systemctl_restart_$unit"
+                return 1
+            fi
+            _svc_start "$unit"
+            return
+            ;;
+        stop)
+            _svc_stop "$unit"
+            return 0
+            ;;
+        reload)
+            if [[ -f "$FAKE/fail_systemctl_reload_$unit" ]]; then
+                rm -f "$FAKE/fail_systemctl_reload_$unit"
+                return 1
+            fi
+            if [[ "$unit" == "tsubasa-stream-firewall.service" ]]; then
+                nft -f "$NFT_FILE" || return 1
+            elif [[ "$unit" == "tsubasa-stream.service" ]]; then
+                # Validate the peers file as TOML and remember its hash; the
+                # real server re-reads it on SIGHUP.
+                python3 - "$PEERS_FILE" <<'PY' || return 1
+import sys, tomllib
+with open(sys.argv[1], "rb") as fh:
+    data = tomllib.load(fh)
+assert data, "empty peers file"
+PY
+                sha256sum "$PEERS_FILE" | awk '{print $1}' >"$FAKE/peers_reloaded"
+            fi
+            return 0
+            ;;
+        *) return 0 ;;
+    esac
+}
+
+nft() {
+    printf 'nft %s\n' "$*" >>"$CALLS"
+    local dir="$FAKE/nft" key bad
+    mkdir -p "$dir"
+    case "${1:-}" in
+        list)
+            if [[ "${2:-}" == "tables" ]]; then
+                local f base
+                for f in "$dir"/*; do
+                    [[ -f "$f" ]] || continue
+                    base="${f##*/}"
+                    printf 'table %s %s\n' "${base%%_*}" "${base#*_}"
+                done
+                return 0
+            fi
+            if [[ "${2:-}" == "table" ]]; then
+                key="${3}_${4}"
+                [[ -f "$dir/$key" ]] || return 1
+                cat "$dir/$key"
+                return 0
+            fi
+            return 1
+            ;;
+        delete)
+            key="${3}_${4}"
+            [[ -f "$dir/$key" ]] || return 1
+            rm -f "$dir/$key"
+            return 0
+            ;;
+        -f)
+            [[ -f "${2:-}" ]] || return 1
+            if grep -q 'flush ruleset' "$2"; then return 1; fi
+            bad="$(grep -E '^(delete )?table ' "$2" | grep -vE '^(delete )?table inet tsubasa_stream( \{)?$' || true)"
+            [[ -z "$bad" ]] || return 1
+            cp -- "$2" "$dir/inet_tsubasa_stream"
+            return 0
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+ss() {
+    case "$*" in
+        *-lun*)
+            cat "$FAKE/udp_foreign" 2>/dev/null || true
+            if [[ -f "$FAKE/tsubasa_port" ]]; then
+                printf 'UNCONN 0 0 0.0.0.0:%s 0.0.0.0:*\n' "$(cat "$FAKE/tsubasa_port")"
+            fi
+            ;;
+        *-ltn*) cat "$FAKE/tcp_foreign" 2>/dev/null || true ;;
+    esac
+    return 0
+}
+
+ip() {
+    local raw="$*" dev
+    case "$raw" in
+        "-4 route show default")
+            printf 'default via 192.0.2.1 dev eth0 proto static\n'
+            ;;
+        *"-4 -o addr show scope global dev eth0"*)
+            printf '2: eth0    inet 203.0.113.10/24 scope global eth0\n'
+            ;;
+        *"link show dev $TUN_IF")
+            [[ -f "$FAKE/tsubasa_tun" || -f "$FAKE/iface_$TUN_IF" ]]
+            ;;
+        *"link show dev "*)
+            dev="${raw##* }"
+            [[ -f "$FAKE/iface_$dev" ]]
+            ;;
+        *"-4 -o addr show dev $TUN_IF"*)
+            [[ -f "$FAKE/tsubasa_tun" ]] || return 1
+            printf '5: %s    inet 10.10.0.1/24 scope global %s\n' "$TUN_IF" "$TUN_IF"
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+sysctl() {
+    case "${1:-}" in
+        -n) cat "$FAKE/ip_forward" ;;
+        -q)
+            if [[ "${2:-}" == "-w" ]]; then
+                printf '%s\n' "${3#*=}" >"$FAKE/ip_forward"
+            fi
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+apt-get() {
+    printf 'apt-get %s\n' "$*" >>"$CALLS"
+    return 0
+}
+curl() {
+    printf 'curl %s\n' "$*" >>"$CALLS"
+    # file:// is the only download this offline suite accepts: it lets one
+    # test exercise the real archive extraction path without the network.
+    local out="" url="" prev="" arg
+    for arg in "$@"; do
+        if [[ "$prev" == "-o" ]]; then out="$arg"; fi
+        if [[ "$arg" == file://* ]]; then url="${arg#file://}"; fi
+        prev="$arg"
+    done
+    if [[ -n "$out" && -n "$url" && -f "$url" ]]; then
+        cp -- "$url" "$out"
+        return 0
+    fi
+    return 1
+}
+wget() {
+    printf 'wget %s\n' "$*" >>"$CALLS"
+    return 1
+}
+qrencode() {
+    if [[ "${FAIL_QR:-0}" == "1" ]]; then
+        return 1
+    fi
+    "$REAL_QRENCODE" "$@"
+}
+# Deterministic policy for "another sysctl file enables forwarding".
+# The real implementation scans /etc; tests use this switch so the host's
+# /etc/sysctl.d cannot influence results.
+other_sysctl_enables_forward() {
+    [[ "${FAKE_OTHER_FORWARD:-0}" == "1" ]]
+}
+
+# ---- test helpers ------------------------------------------------------------
+PASS=0
+FAIL=0
+LAST_RC=0
+
+ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
+not_ok() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
+
+run_main() {
+    local rc=0
+    set +e
+    ( main "$@" ) >"$TEST_ROOT/last.out" 2>"$TEST_ROOT/last.err"
+    rc=$?
+    set -e
+    LAST_RC="$rc"
+}
+
+expect_ok() {
+    if [[ "$LAST_RC" -eq 0 ]]; then
+        ok "$1"
+    else
+        not_ok "$1 (rc=$LAST_RC)"
+        grep -F '  [FAIL]' "$TEST_ROOT/last.out" 2>/dev/null | sed 's/^/       > /' >&2 || true
+        tail -n 8 "$TEST_ROOT/last.out" | sed 's/^/       > /' >&2 || true
+        sed -n '1,12p' "$TEST_ROOT/last.err" | sed 's/^/       | /' >&2 || true
+    fi
+}
+
+expect_fail() {
+    if [[ "$LAST_RC" -ne 0 ]]; then
+        ok "$1"
+    else
+        not_ok "$1 (expected non-zero, got 0)"
+    fi
+}
+
+expect_rc() {
+    if [[ "$LAST_RC" -eq "$2" ]]; then
+        ok "$1"
+    else
+        not_ok "$1 (rc=$LAST_RC, expected $2)"
+    fi
+}
+
+assert_eq() {
+    if [[ "${1:-}" == "${2:-}" ]]; then ok "$3"; else not_ok "$3 (got '${1:-}', want '${2:-}')"; fi
+}
+
+assert_file() {
+    if [[ -f "$1" ]]; then ok "${2:-$1 exists}"; else not_ok "${2:-$1 exists} (missing $1)"; fi
+}
+
+assert_no_file() {
+    if [[ ! -e "$1" && ! -L "$1" ]]; then ok "${2:-$1 absent}"; else not_ok "${2:-$1 absent} (still exists: $1)"; fi
+}
+
+assert_contains() {
+    if grep -qF -- "$2" "$1" 2>/dev/null; then ok "$3"; else not_ok "$3 (missing in $1)"; fi
+}
+
+assert_not_contains() {
+    if grep -qF -- "$2" "$1" 2>/dev/null; then not_ok "$3 (found in $1)"; else ok "$3"; fi
+}
+
+assert_not_secret() {
+    local desc="$1" secret="$2" f
+    shift 2
+    if [[ -z "$secret" ]]; then not_ok "$desc (empty secret)"; return; fi
+    for f in "$@"; do
+        [[ -f "$f" ]] || continue
+        if grep -qF -- "$secret" "$f" 2>/dev/null; then
+            not_ok "$desc (secret found in $f)"
+            return
+        fi
+    done
+    ok "$desc"
+}
+
+count_calls() {
+    grep -cF -- "$1" "$CALLS" 2>/dev/null || true
+}
+
+reset_env() {
+    FAIL_QR=0
+    FAKE_OTHER_FORWARD=0
+    rm -rf -- "$OPT_ROOT" "$STATE_DIR" "$TEST_ROOT/etc" "$TEST_ROOT/root" "$TEST_ROOT/dev" \
+        "$FAKE/units" "$FAKE/enabled" "$FAKE/nft" "$FAKE/udp_foreign" "$FAKE/tcp_foreign" \
+        "$FAKE/tsubasa_port" "$FAKE/tsubasa_tun" "$FAKE/ip_forward" "$FAKE/peers_reloaded" \
+        "$FAKE/iface_tsubasa-stream" \
+        "$TEST_ROOT/last.out" "$TEST_ROOT/last.err" "$CALLS"
+    mkdir -p "$FAKE/units" "$FAKE/enabled" "$FAKE/nft" \
+        "$TEST_ROOT/etc/systemd/system" "$TEST_ROOT/etc/sysctl.d" \
+        "$TEST_ROOT/root" "$TEST_ROOT/dev/net"
+    : >"$FAKE/udp_foreign"
+    : >"$FAKE/tcp_foreign"
+    : >"$CALLS"
+    printf '0\n' >"$FAKE/ip_forward"
+    : >"$TUN_DEVICE"
+
+    # Pre-existing resources that must never be modified by our script.
+    mkdir -p "$OPT_ROOT"
+    printf 'existing shared tsubasa-tun 310.34 (fake stand-in)\n' >"$OPT_ROOT/tsubasa-tun"
+    chmod 755 "$OPT_ROOT/tsubasa-tun"
+    local u
+    for u in tsubasa-wg.service tsubasa-test-stream.service sing-box.service; do
+        printf 'active\n' >"$FAKE/units/$u"
+        : >"$FAKE/enabled/$u"
+    done
+    printf 'foreign nft table inet tsubasa_wg\n' >"$FAKE/nft/inet_tsubasa_wg"
+
+    DRY_RUN=0
+    OPT_SERVER_HOST=""
+    OPT_PORT=""
+    OPT_OUT_DIR=""
+    OPT_DEVICE=""
+    OPT_DEVICE_GIVEN=0
+    OPT_BIN=""
+    OPT_URL=""
+    LISTEN_PORT="$DEFAULT_PORT"
+    SERVER_HOST=""
+    OUT_DIR="$DEFAULT_OUT_DIR"
+    BIN_OWNED=0
+    CREATED_OPT_ROOT=0
+    CREATED_BIN_DIR=0
+    IP_FORWARD_ORIGINAL=""
+    TSUBASA_BIN_CHANGED=0
+    UNIT_CHANGED=0
+    FW_UNIT_CHANGED=0
+    NFT_CHANGED=0
+    PEERS_CHANGED=0
+    TMP_FILE=""
+    TMP_DIR=""
+    RESOLVED_CANDIDATE=""
+    FETCHED_CANDIDATE=""
+    FETCHED_LICENSE=""
+    FETCHED_NOTICE=""
+    CANDIDATE_LICENSE=""
+    CANDIDATE_NOTICE=""
+    TX_ACTIVE=0
+    TX_DIR=""
+    TX_SEQ=0
+    TX_NFT_EXISTED=1
+    TSUBASA_ARCH=""
+    TSUBASA_BIN_SHA256=""
+    TSUBASA_ARCHIVE_SHA256=""
+    TSUBASA_DEFAULT_URL=""
+    TSUBASA_TUN_SHA256_AMD64="$FAKE_BIN_SHA"
+    TSUBASA_TUN_SHA256_ARM64="$FAKE_BIN_SHA"
+    TSUBASA_ARCHIVE_SHA256_AMD64=""
+    TSUBASA_ARCHIVE_SHA256_ARM64=""
+}
+
+install_ok() {
+    run_main install --tsubasa-bin "$FAKE_BIN" "$@"
+    expect_ok "install succeeds${*:+ ($*)}"
+}
+
+test_arguments() {
+    printf '\n[arguments]\n'
+    reset_env
+    run_main --version
+    expect_ok "--version"
+    assert_contains "$TEST_ROOT/last.out" "tsubasa-tun 310.34" "--version names the pinned tsubasa-tun"
+    run_main --help
+    expect_ok "--help"
+    assert_contains "$TEST_ROOT/last.out" "tsubasa-stream://enroll/v1/" "--help documents the enrollment URI"
+    run_main bogus
+    expect_rc "unknown subcommand exits 2" 2
+    run_main install --bogus
+    expect_rc "unknown install option exits 2" 2
+    run_main install --port
+    expect_rc "missing option value exits 2" 2
+    run_main install --port 70000 --tsubasa-bin "$FAKE_BIN" --dry-run
+    expect_fail "port out of range rejected"
+    run_main install --server-host 'bad host!' --tsubasa-bin "$FAKE_BIN" --dry-run
+    expect_fail "invalid server host rejected"
+    run_main install --device 'bad name' --tsubasa-bin "$FAKE_BIN" --dry-run
+    expect_fail "invalid device name rejected"
+    run_main --dry-run --version
+    expect_ok "--dry-run may precede --version"
+    assert_no_file "$STATE_DIR" "argument errors created no state"
+}
+
+test_dry_run_fresh() {
+    printf '\n[dry-run fresh]\n'
+    reset_env
+    run_main --dry-run install --tsubasa-bin "$FAKE_BIN"
+    expect_ok "dry-run install (local candidate)"
+    assert_contains "$TEST_ROOT/last.err" "dry-run: no files, services, rules or sysctl values will be changed" "dry-run announces it changes nothing"
+    assert_contains "$TEST_ROOT/last.err" "would verify local candidate" "dry-run describes the binary plan"
+    assert_contains "$TEST_ROOT/last.err" "udp/18447 accept" "dry-run describes the nft plan"
+    assert_no_file "$TSUBASA_DIR" "dry-run did not create the binary directory"
+    assert_no_file "$STATE_DIR" "dry-run did not create state"
+    assert_no_file "$TSUBASA_UNIT" "dry-run did not write the service unit"
+    assert_no_file "$FIREWALL_UNIT" "dry-run did not write the firewall unit"
+    assert_no_file "$SYSCTL_FILE" "dry-run did not write the sysctl file"
+    assert_no_file "$OUT_DIR" "dry-run did not create the out-dir"
+    assert_eq "$(cat "$FAKE/ip_forward")" "0" "dry-run did not change ip_forward"
+    assert_eq "$(count_calls 'systemctl start')" "0" "dry-run did not start a unit"
+    assert_eq "$(count_calls 'nft -f')" "0" "dry-run did not load nft rules"
+    assert_eq "$(count_calls 'curl ')" "0" "dry-run did not call curl"
+
+    # A URL dry-run must not download anything.
+    run_main --dry-run install --tsubasa-url "https://invalid.example/tsubasa-310.34-linux-amd64.tar.gz"
+    expect_ok "dry-run install (URL)"
+    assert_contains "$TEST_ROOT/last.err" "would download" "dry-run describes the download plan"
+    assert_eq "$(count_calls 'curl ')" "0" "URL dry-run did not download"
+    assert_eq "$(count_calls 'wget ')" "0" "URL dry-run did not download via wget"
+    assert_no_file "$STATE_DIR" "URL dry-run left no state"
+}
+
+test_install_and_qr() {
+    printf '\n[install / config / QR]\n'
+    reset_env
+    install_ok --device phone-01
+    assert_file "$TSUBASA_UNIT" "service unit written"
+    assert_file "$FIREWALL_UNIT" "firewall unit written"
+    assert_file "$SYSCTL_FILE" "sysctl file written"
+    assert_file "$NFT_FILE" "nft rules file written"
+    assert_file "$STATE_FILE" "state file written"
+    assert_file "$PEERS_FILE" "peers file written"
+    assert_file "$OUT_DIR/phone-01.toml" "client TOML written"
+    assert_file "$OUT_DIR/phone-01.png" "QR PNG written"
+
+    assert_eq "$(stat -c '%a' "$OUT_DIR")" "700" "out-dir is 0700"
+    assert_eq "$(stat -c '%a' "$OUT_DIR/phone-01.toml")" "600" "client TOML is 0600"
+    assert_eq "$(stat -c '%a' "$OUT_DIR/phone-01.png")" "600" "QR PNG is 0600"
+    assert_eq "$(stat -c '%a' "$STATE_DIR")" "700" "state dir is 0700"
+    assert_eq "$(stat -c '%a' "$DEVICE_DIR")" "700" "devices dir is 0700"
+    assert_eq "$(stat -c '%a' "$STATE_FILE")" "600" "state file is 0600"
+    assert_eq "$(stat -c '%a' "$PEERS_FILE")" "600" "peers file is 0600"
+    assert_eq "$(stat -c '%a' "$DEVICE_DIR/phone-01")" "600" "device credential file is 0600"
+    assert_eq "$(stat -c '%a' "$TSUBASA_BIN")" "755" "installed binary is 0755"
+    assert_eq "$(stat -c '%a' "$TSUBASA_DIR")" "755" "binary dir is 0755"
+    assert_eq "$(sha256sum "$TSUBASA_BIN" | awk '{print $1}')" "$FAKE_BIN_SHA" "installed binary matches pinned fake hash"
+    assert_file "$TSUBASA_LICENSE" "LICENSE installed beside tsubasa-tun"
+    assert_file "$TSUBASA_NOTICE" "NOTICE installed beside tsubasa-tun"
+    assert_eq "$(stat -c '%a' "$TSUBASA_LICENSE")" "644" "LICENSE is 0644"
+    assert_eq "$(stat -c '%a' "$TSUBASA_NOTICE")" "644" "NOTICE is 0644"
+    assert_contains "$TSUBASA_LICENSE" "PolyForm Noncommercial License 1.0.0" "LICENSE text names PolyForm Noncommercial 1.0.0"
+    assert_contains "$TSUBASA_NOTICE" "Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)" "NOTICE carries the upstream Required Notice"
+    assert_contains "$STATE_FILE" "TSUBASA_SHA256=$FAKE_BIN_SHA" "state records pinned hash"
+    assert_contains "$STATE_FILE" "TSUBASA_VERSION=310.34" "state records pinned version"
+    assert_contains "$STATE_FILE" "SERVER_HOST=203.0.113.10" "server host auto-detected"
+    assert_contains "$STATE_FILE" "IP_FORWARD_ORIGINAL=0" "original ip_forward recorded"
+
+    assert_contains "$TSUBASA_UNIT" "ExecStart=$TSUBASA_BIN -mode server -listen 0.0.0.0:18447 -tun-addr 10.10.0.1/24 -tun tsubasa-stream -fec -obfs -streams -peers $PEERS_FILE -transport udp" "unit runs tsubasa-tun server with expected flags"
+    if grep '^ExecStart=' "$TSUBASA_UNIT" | grep -qF -- " -gateway"; then
+        not_ok "ExecStart does not pass -gateway"
+    else
+        ok "ExecStart does not pass -gateway"
+    fi
+    assert_not_contains "$TSUBASA_UNIT" "TSUBASA_PASSWORD" "unit has no shared password"
+    assert_not_contains "$TSUBASA_UNIT" " -password " "unit has no password flag"
+    assert_contains "$TSUBASA_UNIT" "ExecReload=/bin/kill -HUP \$MAINPID" "unit reload sends SIGHUP"
+    assert_contains "$TSUBASA_UNIT" "AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW" "unit has TUN capabilities"
+    assert_contains "$TSUBASA_UNIT" "DeviceAllow=/dev/net/tun rw" "unit allows the TUN device"
+
+    assert_contains "$NFT_FILE" "table inet tsubasa_stream" "nft table is ours"
+    assert_contains "$NFT_FILE" "delete table inet tsubasa_stream" "nft reapply deletes only our table"
+    assert_contains "$NFT_FILE" "udp dport 18447 accept" "nft accepts our UDP port"
+    assert_contains "$NFT_FILE" "iifname \"tsubasa-stream\" oifname != \"tsubasa-stream\" accept" "nft forwards from our TUN"
+    assert_contains "$NFT_FILE" "iifname \"tsubasa-stream\" ip saddr 10.10.0.0/24 oifname != \"tsubasa-stream\" masquerade" "nft masquerades only our subnet"
+    assert_not_contains "$NFT_FILE" "flush ruleset" "nft never flushes the ruleset"
+    assert_not_contains "$NFT_FILE" "tsubasa_wg" "nft file does not mention the existing WG table"
+    assert_contains "$SYSCTL_FILE" "net.ipv4.ip_forward = 1" "sysctl file enables forwarding"
+    assert_eq "$(cat "$FAKE/ip_forward")" "1" "live ip_forward is 1"
+    assert_eq "$(cat "$FAKE/nft/inet_tsubasa_stream" 2>/dev/null | head -n1)" "#!/usr/sbin/nft -f" "our table was loaded"
+    assert_file "$FAKE/tsubasa_tun" "stub TUN interface exists"
+
+    local pw
+    pw="$(device_field phone-01 PASSWORD)"
+    if [[ "$pw" =~ ^[0-9a-f]{64}$ ]]; then ok "generated password is 256-bit hex"; else not_ok "generated password format"; fi
+    assert_contains "$PEERS_FILE" "[phone-01]" "peers file has device section"
+    assert_contains "$PEERS_FILE" "ips = [\"10.10.0.2\"]" "peers file has device address"
+    assert_contains "$DEVICE_DIR/phone-01" "PASSWORD=$pw" "device file stores the password"
+    assert_not_secret "password not in install output" "$pw" "$TEST_ROOT/last.out" "$TEST_ROOT/last.err"
+    assert_not_secret "password not in state, unit, nft, sysctl" "$pw" "$STATE_FILE" "$TSUBASA_UNIT" "$FIREWALL_UNIT" "$NFT_FILE" "$SYSCTL_FILE"
+    assert_contains "$OUT_DIR/phone-01.toml" "password = \"$pw\"" "client TOML contains the device password"
+
+    # Parse the TOML as Yamabiko's native configuration shape.
+    if python3 - "$OUT_DIR/phone-01.toml" "$pw" <<'PY'
+import sys, tomllib
+path, pw = sys.argv[1], sys.argv[2]
+with open(path, "rb") as fh:
+    c = tomllib.load(fh)
+assert c["password"] == pw
+assert c["exits"] == ["main=203.0.113.10:18447"]
+assert c["active"] == "main"
+assert c["transport"] == "udp"
+assert c["tun-addr"] == "10.10.0.2/24"
+assert c["dns"] == ["1.1.1.1", "8.8.8.8"]
+assert c["fec"]["enabled"] is True
+assert c["obfs"]["enabled"] is True
+assert c["streams"]["tcp"] is True
+assert c["streams"]["udp"] is False
+assert set(c) == {
+    "password", "exits", "active", "transport", "tun-addr", "dns",
+    "fec", "obfs", "streams",
+}, "unexpected top-level keys: " + repr(sorted(c))
+for key in ("route", "names", "apps", "gateway"):
+    assert key not in c, "client policy table must not be generated: " + key
+PY
+    then ok "client TOML parses with connection fields only (no routing policy tables)"; else not_ok "client TOML fields"; fi
+
+    # The server only hands out connection/transport settings. Routing policy
+    # (global / CN-direct / custom) is chosen and merged by the Android App.
+    assert_not_contains "$OUT_DIR/phone-01.toml" "[route]" "client TOML has no [route] table"
+    assert_not_contains "$OUT_DIR/phone-01.toml" "[names]" "client TOML has no [names] table"
+    assert_not_contains "$OUT_DIR/phone-01.toml" "[apps]" "client TOML has no [apps] table"
+    assert_not_contains "$OUT_DIR/phone-01.toml" "[gateway]" "client TOML has no [gateway] table"
+    assert_not_contains "$OUT_DIR/phone-01.toml" "domestic" "client TOML carries no domestic routing policy"
+    assert_not_contains "$OUT_DIR/phone-01.toml" "split" "client TOML carries no split routing policy"
+
+    # Real QR encoder -> real QR decoder -> zlib/base64url -> exact TOML bytes.
+    if ((HAVE_ZBAR)); then
+        local uri
+        uri="$(zbarimg --quiet --raw "$OUT_DIR/phone-01.png" 2>/dev/null | head -n 1 || true)"
+        if [[ "$uri" == tsubasa-stream://enroll/v1/* ]]; then ok "QR PNG decodes with zbarimg to the enrollment URI"; else not_ok "QR PNG decode (got ${uri:0:40}...)"; fi
+        if python3 - "$uri" "$OUT_DIR/phone-01.toml" <<'PY'
+import base64, sys, zlib
+uri, path = sys.argv[1], sys.argv[2]
+prefix = "tsubasa-stream://enroll/v1/"
+assert uri.startswith(prefix)
+b64 = uri[len(prefix):]
+assert "=" not in b64 and "+" not in b64 and "/" not in b64, "base64url must be unpadded"
+raw = base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4))
+assert raw[:1] == b"\x78", "not an RFC1950 zlib stream"
+payload = zlib.decompress(raw)
+with open(path, "rb") as fh:
+    assert payload == fh.read(), "decoded payload differs from TOML bytes"
+assert payload.decode("utf-8")
+PY
+        then ok "QR payload round-trips to exact TOML bytes (zlib RFC1950, unpadded base64url)"; else not_ok "QR payload round-trip"; fi
+    else
+        printf '  SKIP zbarimg not installed; QR PNG decode round-trip not executed\n'
+    fi
+
+    # Existing shared resources and services must be untouched.
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 310.34 (fake stand-in)" "shared /opt/tsubasa/tsubasa-tun untouched"
+    assert_eq "$(cat "$FAKE/nft/inet_tsubasa_wg")" "foreign nft table inet tsubasa_wg" "foreign nft table untouched"
+    local u
+    for u in tsubasa-wg.service tsubasa-test-stream.service sing-box.service; do
+        assert_eq "$(cat "$FAKE/units/$u")" "active" "foreign $u remains active"
+        assert_file "$FAKE/enabled/$u" "foreign $u remains enabled"
+    done
+    if grep -qE 'tsubasa-wg|tsubasa-test|sing-box' "$CALLS" 2>/dev/null; then
+        not_ok "systemctl/nft calls mention foreign services"
+    else
+        ok "no command touched foreign services or tables"
+    fi
+
+    run_main status
+    expect_ok "status succeeds after install"
+    assert_contains "$TEST_ROOT/last.out" "phone-01" "status lists device name"
+    assert_contains "$TEST_ROOT/last.out" "udp/18447" "status shows the port"
+    assert_contains "$TEST_ROOT/last.out" "tsubasa-tun: 310.34 (amd64)" "status shows the installed architecture"
+    assert_not_secret "status does not print passwords" "$pw" "$TEST_ROOT/last.out" "$TEST_ROOT/last.err"
+    run_main doctor
+    expect_ok "doctor passes after install"
+    assert_not_secret "doctor does not print passwords" "$pw" "$TEST_ROOT/last.out" "$TEST_ROOT/last.err"
+}
+
+test_archive_licenses() {
+    printf '\n[archive LICENSE/NOTICE extraction]\n'
+    reset_env
+    local staging="$TEST_ROOT/archive-stage/tsubasa-310.34-linux-amd64"
+    local archive="$TEST_ROOT/fake/release-with-license.tar.gz"
+    rm -rf -- "$TEST_ROOT/archive-stage" "$archive"
+    mkdir -p "$staging"
+    cp -- "$FAKE_BIN" "$staging/tsubasa-tun"
+    chmod 755 "$staging/tsubasa-tun"
+    printf '# PolyForm Noncommercial License 1.0.0\nUPSTREAM ARCHIVE LICENSE MARKER\n' >"$staging/LICENSE"
+    printf 'Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)\nUPSTREAM ARCHIVE NOTICE MARKER\n' >"$staging/NOTICE"
+    tar -czf "$archive" -C "$TEST_ROOT/archive-stage" tsubasa-310.34-linux-amd64
+    run_main install --tsubasa-url "file://$archive" --device phone-01
+    expect_ok "install from a release archive succeeds (offline file:// via curl stub)"
+    assert_contains "$TSUBASA_LICENSE" "UPSTREAM ARCHIVE LICENSE MARKER" "LICENSE is taken from the archive"
+    assert_contains "$TSUBASA_NOTICE" "UPSTREAM ARCHIVE NOTICE MARKER" "NOTICE is taken from the archive"
+    assert_eq "$(stat -c '%a' "$TSUBASA_LICENSE")" "644" "archive LICENSE is 0644"
+    assert_eq "$(stat -c '%a' "$TSUBASA_NOTICE")" "644" "archive NOTICE is 0644"
+    assert_eq "$(sha256sum "$TSUBASA_BIN" | awk '{print $1}')" "$FAKE_BIN_SHA" "archive member binary installed"
+    run_main doctor
+    expect_ok "doctor passes with archive licenses"
+}
+
+test_idempotent() {
+    printf '\n[idempotent install]\n'
+    reset_env
+    install_ok --device phone-01
+    local st1 pr1 to1 pw1 restarts
+    st1="$(sha256sum "$STATE_FILE" | awk '{print $1}')"
+    pr1="$(sha256sum "$PEERS_FILE" | awk '{print $1}')"
+    to1="$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')"
+    pw1="$(device_field phone-01 PASSWORD)"
+    restarts="$(count_calls 'systemctl restart')"
+    install_ok --device phone-01
+    assert_eq "$(sha256sum "$STATE_FILE" | awk '{print $1}')" "$st1" "second install leaves state byte-identical"
+    assert_eq "$(sha256sum "$PEERS_FILE" | awk '{print $1}')" "$pr1" "second install leaves peers byte-identical"
+    assert_eq "$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')" "$to1" "second install leaves client TOML byte-identical"
+    assert_eq "$(device_field phone-01 PASSWORD)" "$pw1" "password is not rotated by re-install"
+    assert_eq "$(device_count)" "1" "re-install does not add a device"
+    assert_eq "$(count_calls 'systemctl restart')" "$restarts" "second install does not restart a healthy unchanged service"
+    assert_eq "$(cat "$FAKE/ip_forward")" "1" "ip_forward remains 1"
+    run_main doctor
+    expect_ok "doctor still passes after re-install"
+}
+
+test_new_device() {
+    printf '\n[new-device]\n'
+    reset_env
+    install_ok --device phone-01
+    local pw1 to1
+    pw1="$(device_field phone-01 PASSWORD)"
+    to1="$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')"
+    run_main new-device tablet
+    expect_ok "new-device tablet succeeds"
+    assert_file "$DEVICE_DIR/tablet" "tablet credential file exists"
+    assert_contains "$DEVICE_DIR/tablet" "ADDRESS=10.10.0.3" "tablet gets next free address"
+    assert_contains "$PEERS_FILE" "[tablet]" "peers file has tablet section"
+    assert_file "$OUT_DIR/tablet.toml" "tablet TOML written"
+    assert_file "$OUT_DIR/tablet.png" "tablet PNG written"
+    assert_eq "$(stat -c '%a' "$OUT_DIR/tablet.toml")" "600" "tablet TOML is 0600"
+    assert_eq "$(stat -c '%a' "$OUT_DIR/tablet.png")" "600" "tablet PNG is 0600"
+    local pw2
+    pw2="$(device_field tablet PASSWORD)"
+    if [[ "$pw2" =~ ^[0-9a-f]{64}$ && "$pw2" != "$pw1" ]]; then ok "tablet has its own distinct 256-bit password"; else not_ok "tablet password distinct"; fi
+    assert_contains "$OUT_DIR/tablet.toml" 'tun-addr = "10.10.0.3/24"' "tablet TOML has its own tunnel address"
+    assert_not_contains "$OUT_DIR/tablet.toml" "[route]" "tablet TOML has no [route] table"
+    assert_not_contains "$OUT_DIR/tablet.toml" "[names]" "tablet TOML has no [names] table"
+    assert_not_contains "$OUT_DIR/tablet.toml" "[apps]" "tablet TOML has no [apps] table"
+    assert_eq "$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')" "$to1" "existing device config unchanged"
+    assert_eq "$(device_field phone-01 PASSWORD)" "$pw1" "existing device password unchanged"
+    assert_eq "$(count_calls 'systemctl reload tsubasa-stream.service')" "1" "server reloaded once for the new device"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream.service")" "active" "service active after reload"
+    assert_eq "$(cat "$FAKE/peers_reloaded" 2>/dev/null)" "$(sha256sum "$PEERS_FILE" | awk '{print $1}')" "reload saw the new peers file"
+    assert_not_secret "new-device output does not print passwords" "$pw2" "$TEST_ROOT/last.out" "$TEST_ROOT/last.err"
+
+    run_main new-device tablet
+    expect_fail "duplicate device name is refused"
+    assert_eq "$(device_count)" "2" "duplicate attempt added no device"
+
+    run_main --dry-run new-device watch
+    expect_ok "new-device --dry-run succeeds"
+    assert_contains "$TEST_ROOT/last.err" "dry-run: would add device 'watch' at 10.10.0.4" "dry-run plans the next address"
+    assert_no_file "$DEVICE_DIR/watch" "new-device dry-run created no credential file"
+    assert_no_file "$OUT_DIR/watch.toml" "new-device dry-run created no TOML"
+    assert_no_file "$OUT_DIR/watch.png" "new-device dry-run created no PNG"
+    assert_eq "$(count_calls 'systemctl reload tsubasa-stream.service')" "1" "new-device dry-run did not reload"
+
+    run_main show-qr
+    expect_rc "show-qr without a name with two devices exits 2" 2
+    run_main show-qr tablet
+    expect_ok "show-qr tablet succeeds"
+    assert_contains "$TEST_ROOT/last.err" "QR for device tablet" "show-qr identifies the device on stderr"
+    assert_not_secret "show-qr terminal output does not print the password literally" "$pw2" "$TEST_ROOT/last.out" "$TEST_ROOT/last.err"
+    run_main new-device
+    expect_ok "new-device without a name succeeds"
+    assert_file "$DEVICE_DIR/phone-02" "automatic device name phone-02"
+    assert_contains "$DEVICE_DIR/phone-02" "ADDRESS=10.10.0.4" "automatic device gets next address"
+    run_main doctor
+    expect_ok "doctor passes with multiple devices"
+}
+
+test_upgrade() {
+    printf '\n[upgrade]\n'
+    reset_env
+    install_ok --device phone-01
+    local pw to1 st1
+    pw="$(device_field phone-01 PASSWORD)"
+    to1="$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')"
+    st1="$(sha256sum "$STATE_FILE" | awk '{print $1}')"
+
+    run_main upgrade --tsubasa-bin "$FAKE_BIN"
+    expect_ok "upgrade to the already-installed pinned build succeeds"
+    assert_eq "$(sha256sum "$STATE_FILE" | awk '{print $1}')" "$st1" "no-op upgrade leaves state byte-identical"
+    assert_eq "$(count_calls 'systemctl restart')" "0" "no-op upgrade does not restart the service"
+    assert_eq "$(device_field phone-01 PASSWORD)" "$pw" "no-op upgrade preserves password"
+
+    # A different pinned build (same 310.34 version string) replaces the binary.
+    TSUBASA_TUN_SHA256_AMD64="$FAKE_BIN2_SHA"
+    run_main upgrade --tsubasa-bin "$FAKE_BIN2"
+    expect_ok "upgrade replaces the binary with the newly pinned build"
+    assert_eq "$(sha256sum "$TSUBASA_BIN" | awk '{print $1}')" "$FAKE_BIN2_SHA" "installed binary is the new pinned build"
+    assert_contains "$STATE_FILE" "TSUBASA_SHA256=$FAKE_BIN2_SHA" "state records the new pinned hash"
+    assert_eq "$(device_field phone-01 PASSWORD)" "$pw" "upgrade preserves the device password"
+    assert_eq "$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')" "$to1" "upgrade preserves client TOML"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream.service")" "active" "service active after upgrade"
+    if (( $(count_calls 'systemctl restart') >= 1 )); then ok "upgrade restarted the service"; else not_ok "upgrade did not restart the service"; fi
+
+    # Rollback: a restart failure during upgrade restores the old binary/state
+    # and restarts the previously active service with the old build.
+    TSUBASA_TUN_SHA256_AMD64="$FAKE_BIN3_SHA"
+    : >"$FAKE/fail_systemctl_restart_tsubasa-stream.service"
+    run_main upgrade --tsubasa-bin "$FAKE_BIN3"
+    expect_fail "upgrade fails when the service restart fails"
+    assert_eq "$(sha256sum "$TSUBASA_BIN" | awk '{print $1}')" "$FAKE_BIN2_SHA" "failed upgrade restored the old binary"
+    assert_contains "$STATE_FILE" "TSUBASA_SHA256=$FAKE_BIN2_SHA" "failed upgrade restored the old state"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream.service")" "active" "failed upgrade left the old service active again"
+    assert_eq "$(device_field phone-01 PASSWORD)" "$pw" "failed upgrade preserved device password"
+    assert_eq "$(device_count)" "1" "failed upgrade preserved device count"
+    assert_contains "$TEST_ROOT/last.err" "rollback finished" "rollback reported completion"
+    assert_no_file "$FAKE/fail_systemctl_restart_tsubasa-stream.service" "failure hook consumed"
+    run_main doctor
+    expect_ok "doctor passes after rollback"
+    TSUBASA_TUN_SHA256_AMD64="$FAKE_BIN_SHA"
+}
+
+test_rollback_fresh() {
+    printf '\n[rollback: fresh install]\n'
+    reset_env
+    : >"$FAKE/fail_systemctl_start_tsubasa-stream.service"
+    run_main install --tsubasa-bin "$FAKE_BIN"
+    expect_fail "fresh install fails when the service cannot start"
+    assert_no_file "$STATE_DIR" "rollback removed state dir"
+    assert_no_file "$TSUBASA_LICENSE" "rollback removed LICENSE"
+    assert_no_file "$TSUBASA_NOTICE" "rollback removed NOTICE"
+    assert_no_file "$TSUBASA_DIR" "rollback removed binary dir"
+    assert_no_file "$OPT_ROOT/tsubasa-stream" "rollback removed managed binary path"
+    assert_no_file "$TSUBASA_UNIT" "rollback removed service unit"
+    assert_no_file "$FIREWALL_UNIT" "rollback removed firewall unit"
+    assert_no_file "$SYSCTL_FILE" "rollback removed sysctl file"
+    assert_no_file "$OUT_DIR" "rollback removed out-dir"
+    assert_eq "$(cat "$FAKE/ip_forward")" "0" "rollback restored ip_forward=0"
+    assert_no_file "$FAKE/nft/inet_tsubasa_stream" "rollback removed the nft table it created"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-firewall.service" 2>/dev/null || echo inactive)" "inactive" "rollback stopped firewall unit"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream.service" 2>/dev/null || echo inactive)" "inactive" "service not active"
+    assert_no_file "$FAKE/enabled/tsubasa-stream-firewall.service" "rollback disabled firewall unit"
+    assert_no_file "$FAKE/enabled/tsubasa-stream.service" "rollback disabled service unit"
+    assert_file "$FAKE/nft/inet_tsubasa_wg" "foreign nft table still present"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 310.34 (fake stand-in)" "shared binary untouched"
+    assert_no_file "$OPT_ROOT/tsubasa-stream" "foreign /opt/tsubasa preserved without our subdir"
+    assert_eq "$(cat "$FAKE/units/sing-box.service")" "active" "foreign sing-box untouched"
+
+    # Rollback after the service started, when QR generation fails.
+    reset_env
+    FAIL_QR=1
+    run_main install --tsubasa-bin "$FAKE_BIN"
+    FAIL_QR=0
+    expect_fail "fresh install fails when QR generation fails"
+    assert_no_file "$STATE_DIR" "QR-failure rollback removed state dir"
+    assert_no_file "$TSUBASA_DIR" "QR-failure rollback removed binary dir"
+    assert_no_file "$TSUBASA_UNIT" "QR-failure rollback removed service unit"
+    assert_no_file "$OUT_DIR" "QR-failure rollback removed out-dir"
+    assert_no_file "$FAKE/nft/inet_tsubasa_stream" "QR-failure rollback removed our nft table"
+    assert_eq "$(cat "$FAKE/ip_forward")" "0" "QR-failure rollback restored ip_forward"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream.service" 2>/dev/null || echo inactive)" "inactive" "QR-failure rollback stopped the service"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-firewall.service" 2>/dev/null || echo inactive)" "inactive" "QR-failure rollback stopped firewall unit"
+    assert_file "$FAKE/nft/inet_tsubasa_wg" "foreign nft table still present after QR rollback"
+    assert_contains "$TEST_ROOT/last.err" "rollback finished" "QR-failure rollback reported completion"
+}
+
+test_rollback_new_device() {
+    printf '\n[rollback: new-device reload]\n'
+    reset_env
+    install_ok --device phone-01
+    local peers1 pw1
+    peers1="$(sha256sum "$PEERS_FILE" | awk '{print $1}')"
+    pw1="$(device_field phone-01 PASSWORD)"
+    : >"$FAKE/fail_systemctl_reload_tsubasa-stream.service"
+    run_main new-device tablet
+    expect_fail "new-device fails when the server reload fails"
+    assert_no_file "$DEVICE_DIR/tablet" "failed new-device removed the new device credential file"
+    assert_eq "$(sha256sum "$PEERS_FILE" | awk '{print $1}')" "$peers1" "failed new-device restored peers.toml"
+    assert_no_file "$OUT_DIR/tablet.toml" "failed new-device left no tablet TOML"
+    assert_no_file "$OUT_DIR/tablet.png" "failed new-device left no tablet PNG"
+    assert_eq "$(device_field phone-01 PASSWORD)" "$pw1" "failed new-device preserved existing password"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream.service")" "active" "service still active after failed new-device"
+    assert_eq "$(cat "$FAKE/peers_reloaded" 2>/dev/null)" "$peers1" "rollback reloaded the old peers file"
+    assert_file "$OUT_DIR/phone-01.toml" "existing client TOML still present"
+    run_main doctor
+    expect_ok "doctor passes after new-device rollback"
+}
+
+test_conflicts() {
+    printf '\n[conflict / ownership protection]\n'
+    # Foreign unit file with the same name.
+    reset_env
+    mkdir -p "$SYSTEMD_DIR"
+    printf '[Unit]\nDescription=foreign\n' >"$TSUBASA_UNIT"
+    run_main install --tsubasa-bin "$FAKE_BIN"
+    expect_fail "install refuses a foreign tsubasa-stream.service"
+    assert_contains "$TSUBASA_UNIT" "Description=foreign" "foreign unit file unchanged"
+    assert_no_file "$STATE_DIR" "foreign unit refusal left no state"
+    assert_eq "$(cat "$FAKE/ip_forward")" "0" "foreign unit refusal left ip_forward unchanged"
+
+    # Foreign nft table with our table name.
+    reset_env
+    printf 'foreign tsubasa_stream table\n' >"$FAKE/nft/inet_tsubasa_stream"
+    run_main install --tsubasa-bin "$FAKE_BIN"
+    expect_fail "install refuses a foreign nft table inet tsubasa_stream"
+    assert_eq "$(cat "$FAKE/nft/inet_tsubasa_stream")" "foreign tsubasa_stream table" "foreign nft table unchanged"
+    assert_no_file "$STATE_DIR" "foreign nft refusal left no state"
+
+    # Foreign UDP listener on our port.
+    reset_env
+    printf 'UNCONN 0 0 0.0.0.0:18447 0.0.0.0:*\n' >"$FAKE/udp_foreign"
+    run_main install --tsubasa-bin "$FAKE_BIN"
+    expect_fail "install refuses an occupied UDP port"
+    assert_contains "$TEST_ROOT/last.err" "UDP 18447 is already in use" "port conflict is explained"
+    assert_no_file "$STATE_DIR" "port conflict left no state"
+    assert_eq "$(cat "$FAKE/ip_forward")" "0" "port conflict left ip_forward unchanged"
+    assert_no_file "$FAKE/tsubasa_tun" "port conflict did not create a TUN interface"
+
+    # Foreign binary at our managed path without state.
+    reset_env
+    mkdir -p "$TSUBASA_DIR"
+    printf 'foreign binary\n' >"$TSUBASA_BIN"
+    chmod 755 "$TSUBASA_BIN"
+    run_main install --tsubasa-bin "$FAKE_BIN"
+    expect_fail "install refuses a foreign binary at the managed path"
+    assert_eq "$(cat "$TSUBASA_BIN")" "foreign binary" "foreign managed-path binary unchanged"
+    assert_no_file "$STATE_DIR" "foreign binary refusal left no state"
+
+    # Symlinked managed unit is refused, not followed.
+    reset_env
+    mkdir -p "$SYSTEMD_DIR"
+    printf 'target\n' >"$TEST_ROOT/etc/target"
+    ln -s "$TEST_ROOT/etc/target" "$TSUBASA_UNIT"
+    run_main install --tsubasa-bin "$FAKE_BIN"
+    expect_fail "install refuses a symlinked service unit"
+    assert_eq "$(cat "$TEST_ROOT/etc/target")" "target" "symlink target unchanged"
+    assert_no_file "$STATE_DIR" "symlink refusal left no state"
+
+    # A foreign TUN interface with our name.
+    reset_env
+    : >"$FAKE/iface_tsubasa-stream"
+    run_main install --tsubasa-bin "$FAKE_BIN"
+    expect_fail "install refuses a foreign interface named tsubasa-stream"
+    assert_no_file "$STATE_DIR" "interface conflict left no state"
+    assert_eq "$(cat "$FAKE/ip_forward")" "0" "interface conflict left ip_forward unchanged"
+
+    # A candidate that does not match the pinned hash is refused before install.
+    reset_env
+    run_main install --tsubasa-bin "$FAKE_BIN2"
+    expect_fail "candidate with a non-pinned SHA-256 is refused"
+    assert_no_file "$STATE_DIR" "hash mismatch left no state"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 310.34 (fake stand-in)" "hash mismatch left shared binary untouched"
+}
+
+test_overrides() {
+    printf '\n[port / host / out-dir overrides]\n'
+    reset_env
+    local alt_out="$TEST_ROOT/root/alt-configs"
+    run_main install --tsubasa-bin "$FAKE_BIN" --port 18448 --server-host vpn.example.net --out-dir "$alt_out" --device laptop
+    expect_ok "install with overrides succeeds"
+    assert_contains "$TSUBASA_UNIT" "-listen 0.0.0.0:18448 " "unit uses overridden port"
+    assert_contains "$NFT_FILE" "udp dport 18448 accept" "nft uses overridden port"
+    assert_contains "$alt_out/laptop.toml" 'exits = ["main=vpn.example.net:18448"]' "client TOML uses overridden host and port"
+    assert_not_contains "$alt_out/laptop.toml" "[route]" "overridden client TOML has no [route] table"
+    assert_not_contains "$alt_out/laptop.toml" "[names]" "overridden client TOML has no [names] table"
+    assert_contains "$STATE_FILE" "LISTEN_PORT=18448" "state stores overridden port"
+    assert_contains "$STATE_FILE" "SERVER_HOST=vpn.example.net" "state stores overridden host"
+    assert_contains "$STATE_FILE" "OUT_DIR=$alt_out" "state stores overridden out-dir"
+    assert_no_file "$DEFAULT_OUT_DIR" "default out-dir was not created when overridden"
+    run_main doctor
+    expect_ok "doctor passes with overrides"
+    run_main status
+    expect_ok "status works with overrides"
+    assert_contains "$TEST_ROOT/last.out" "vpn.example.net" "status shows overridden host"
+}
+
+test_uninstall() {
+    printf '\n[uninstall]\n'
+    reset_env
+    install_ok --device phone-01
+    run_main new-device tablet
+    expect_ok "second device for uninstall test"
+    local pw toml_hash png_hash
+    pw="$(device_field phone-01 PASSWORD)"
+    toml_hash="$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')"
+    png_hash="$(sha256sum "$OUT_DIR/phone-01.png" | awk '{print $1}')"
+
+    # Uninstall dry-run changes nothing.
+    run_main --dry-run uninstall
+    expect_ok "uninstall --dry-run succeeds"
+    assert_contains "$TEST_ROOT/last.err" "dry-run: no changes will be made" "uninstall dry-run announces no changes"
+    assert_file "$STATE_FILE" "uninstall dry-run kept state"
+    assert_file "$TSUBASA_UNIT" "uninstall dry-run kept service unit"
+    assert_eq "$(cat "$FAKE/ip_forward")" "1" "uninstall dry-run kept ip_forward"
+
+    run_main uninstall
+    expect_ok "uninstall succeeds"
+    assert_no_file "$TSUBASA_UNIT" "service unit removed"
+    assert_no_file "$FIREWALL_UNIT" "firewall unit removed"
+    assert_no_file "$SYSCTL_FILE" "sysctl file removed"
+    assert_no_file "$STATE_DIR" "state dir removed"
+    assert_no_file "$TSUBASA_DIR" "binary dir removed"
+    assert_no_file "$TSUBASA_LICENSE" "LICENSE removed with the managed binary dir"
+    assert_no_file "$TSUBASA_NOTICE" "NOTICE removed with the managed binary dir"
+    assert_no_file "$FAKE/nft/inet_tsubasa_stream" "our nft table removed"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream.service" 2>/dev/null || echo inactive)" "inactive" "service stopped"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-firewall.service" 2>/dev/null || echo inactive)" "inactive" "firewall unit stopped"
+    assert_no_file "$FAKE/enabled/tsubasa-stream.service" "service disabled"
+    assert_no_file "$FAKE/enabled/tsubasa-stream-firewall.service" "firewall unit disabled"
+    assert_eq "$(cat "$FAKE/ip_forward")" "0" "ip_forward restored to original 0"
+    assert_file "$OUT_DIR/phone-01.toml" "client TOML is intentionally left for manual destruction"
+    assert_file "$OUT_DIR/phone-01.png" "client PNG is intentionally left for manual destruction"
+    assert_eq "$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')" "$toml_hash" "left client TOML unchanged"
+    assert_eq "$(sha256sum "$OUT_DIR/phone-01.png" | awk '{print $1}')" "$png_hash" "left client PNG unchanged"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 310.34 (fake stand-in)" "shared /opt/tsubasa/tsubasa-tun untouched by uninstall"
+    assert_eq "$(cat "$FAKE/nft/inet_tsubasa_wg")" "foreign nft table inet tsubasa_wg" "foreign nft table untouched by uninstall"
+    local u
+    for u in tsubasa-wg.service tsubasa-test-stream.service sing-box.service; do
+        assert_eq "$(cat "$FAKE/units/$u")" "active" "foreign $u still active after uninstall"
+        assert_file "$FAKE/enabled/$u" "foreign $u still enabled after uninstall"
+    done
+    assert_contains "$TEST_ROOT/last.err" "exported client configs in $OUT_DIR were NOT removed" "uninstall warns that client configs remain"
+    assert_not_secret "uninstall output does not print passwords" "$pw" "$TEST_ROOT/last.out" "$TEST_ROOT/last.err"
+
+    run_main status
+    expect_rc "status after uninstall exits 1" 1
+    assert_contains "$TEST_ROOT/last.err" "not installed" "status reports not installed"
+    run_main uninstall
+    expect_ok "second uninstall is idempotent"
+    assert_contains "$TEST_ROOT/last.err" "nothing to remove" "second uninstall finds nothing to remove"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 310.34 (fake stand-in)" "second uninstall still leaves shared binary"
+    assert_file "$OUT_DIR/phone-01.toml" "second uninstall leaves client configs"
+    assert_eq "$(cat "$FAKE/ip_forward")" "0" "second uninstall leaves ip_forward 0"
+}
+
+test_uninstall_forward_original_one() {
+    printf '\n[uninstall: pre-existing forwarding]\n'
+    reset_env
+    printf '1\n' >"$FAKE/ip_forward"
+    install_ok --device phone-01
+    assert_contains "$STATE_FILE" "IP_FORWARD_ORIGINAL=1" "original ip_forward=1 recorded"
+    assert_eq "$(cat "$FAKE/ip_forward")" "1" "ip_forward remains 1"
+    run_main uninstall
+    expect_ok "uninstall with original ip_forward=1 succeeds"
+    assert_eq "$(cat "$FAKE/ip_forward")" "1" "uninstall leaves ip_forward=1 when it was already 1"
+    assert_contains "$TEST_ROOT/last.err" "already 1 before install; left unchanged" "uninstall explains why forwarding was not turned off"
+
+    # Another sysctl configuration enabling forwarding also prevents restore.
+    reset_env
+    install_ok --device phone-01
+    FAKE_OTHER_FORWARD=1
+    run_main uninstall
+    FAKE_OTHER_FORWARD=0
+    expect_ok "uninstall with another forwarding config succeeds"
+    assert_eq "$(cat "$FAKE/ip_forward")" "1" "ip_forward stays 1 when another sysctl config enables it"
+    assert_contains "$TEST_ROOT/last.err" "another sysctl configuration enables it" "uninstall explains other forwarding config"
+}
+
+test_doctor_detects_tamper() {
+    printf '\n[doctor tamper detection]\n'
+    reset_env
+    install_ok --device phone-01
+    sed -i 's/ -streams / /' "$TSUBASA_UNIT"
+    run_main doctor
+    expect_fail "doctor fails when the unit file is altered"
+    # restore by reinstall (idempotent ensure rewrites managed files)
+    install_ok --device phone-01
+    run_main doctor
+    expect_ok "doctor passes again after reinstall repairs the unit"
+    # Corrupt the client TOML mode; doctor should notice.
+    chmod 644 "$OUT_DIR/phone-01.toml"
+    run_main doctor
+    expect_fail "doctor detects a client TOML that is not 0600"
+}
+
+main_tests() {
+    test_arguments
+    test_dry_run_fresh
+    test_install_and_qr
+    test_archive_licenses
+    test_idempotent
+    test_new_device
+    test_upgrade
+    test_rollback_fresh
+    test_rollback_new_device
+    test_conflicts
+    test_overrides
+    test_uninstall
+    test_uninstall_forward_original_one
+    test_doctor_detects_tamper
+}
+
+if [[ -n "${ONLY_TEST:-}" ]]; then
+    "$ONLY_TEST"
+else
+    main_tests
+fi
+printf '\n[tsubasa-stream tests] %d passed, %d failed\n' "$PASS" "$FAIL"
+if ((FAIL > 0)); then
+    exit 1
+fi
+exit 0

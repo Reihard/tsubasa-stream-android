@@ -1,0 +1,142 @@
+# Tsubasa 流模式 Android 版本锁
+#
+# 这是流模式 APK 的版本组合唯一来源：.github/workflows/stream-android.yml 用
+# python3 tomllib 读取本文件；scripts/build-stream-apk.sh 目前自带同样的常量。
+# 升级任何一项都必须同时改本文件、脚本常量与 docs/guide/stream-release.md，
+# 并重新跑完 CI。CI 不自动跟随上游新版本（无 schedule、无 latest 解析）。
+#
+# 核心 AAR 策略（Lead 2026-12-24 决定）：
+#   - build job 使用仓库内 vendored、SHA-256 固定的 yamabiko.aar 产出发布 APK；
+#   - 独立 core job 从 pinned 上游 90e58af 现场重建 AAR，只作为验证门禁并上传哈希/产物；
+#   - 重建 AAR 与 vendored AAR 不保证字节一致（gomobile 的 go get 可能把 x/crypto 等
+#     解析到比上游 go.sum 更新的版本），因此不做“重建哈希 == vendored”硬门禁。
+#     后续若能固定 Go 依赖，再升级为硬门禁。
+#
+# 本文件是 TOML（不是 pip/poetry 的 lock 格式）。只使用字符串/整数/布尔值，
+# 不要加入多行字符串或嵌套数组，workflow 的读取器保持简单。
+
+schema = "tsubasa-stream-versions/v1"
+updated = "2026-12-24"
+
+[tsubasa]
+version = "310.34"
+go_module = "github.com/AFK-in-RL/tsubasa"
+go_version = "v1.310.34"
+
+[yamabiko]
+# 上游核心源码：core job 从该 commit 重建 AAR（build job 用 vendored AAR，见文件头），不使用 latest/分支。
+repo = "AFK-in-RL/yamabiko"
+url = "https://github.com/AFK-in-RL/yamabiko"
+tag = "v310.34"
+commit = "90e58af184911a80f76281f2c586c2ca544f3592"
+
+[android]
+# Android 移植基线：stream-android/ 从该 commit 移植而来，之后的本仓改动由本仓 git 历史追踪。
+baseline_repo = "aiyou1124/yamabiko-android"
+baseline_url = "https://github.com/aiyou1124/yamabiko-android"
+baseline_commit = "1073ee991c71ded6b790dd7a3aab9251f253a1c9"
+# 仓库内源码树（相对仓库根）。
+port_tree = "stream-android"
+# 正式包名；debug 包使用 .debug 后缀，可与正式包共存。
+package = "dev.reihard.tsubasa.stream"
+debug_package = "dev.reihard.tsubasa.stream.debug"
+# versionName = "<version_name_prefix>-<versionCode>"，例如 310.34-100000。
+version_name_prefix = "310.34"
+abi = "arm64-v8a"
+min_sdk = 26
+target_sdk = 35
+compile_sdk = 35
+# 版本号下限与默认值。正式发布必须单调递增；100000 是首个基线。
+version_code_min = 100000
+version_code_default = 100000
+
+[toolchain]
+# 与 docs/design/stream-mvp-plan.md 和本地已验证构建保持一致；只在经过测试后升级。
+runner = "ubuntu-24.04"
+jdk = "17"
+jdk_distribution = "temurin"
+sdk_platform = "35"
+build_tools = "35.0.0"
+ndk = "28.2.13676358"
+gradle = "8.10.2"
+# gradle/wrapper/gradle-wrapper.properties 里的 distributionSha256Sum。
+gradle_distribution_sha256 = "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+agp = "8.7.3"
+kotlin = "2.2.21"
+compose_bom = "2025.05.01"
+# gomobile / gobind 的固定伪版本（stream-android/scripts/build_core.py 中的 BINDINGS）。
+gomobile_module = "golang.org/x/mobile"
+gomobile_version = "v0.0.0-20261210021432-8278c22f72ca"
+# CI 用 actions/setup-go 的 go-version-file 读取上游 go.mod（当前 go 1.27.3）。
+go_from = "upstream go.mod"
+go_mod = "1.27.3"
+# 2026-12-24 本地基线构建实际使用的 Go 版本，仅供对照。
+go_local_verified = "1.27.5"
+
+[core]
+# 发布 APK 实际嵌入的 core AAR（vendored，入库；build job 会校验其 SHA-256）。
+tag = "v310.34"
+go_module = "github.com/AFK-in-RL/tsubasa"
+go_version = "v1.310.34"
+vendored_aar = "stream-android/app/libs/yamabiko.aar"
+vendored_aar_sha256 = "2e575277fd7c8db30a4e770186fcc8900b712281415e89fc24d9755c880dbc1e"
+vendored_aar_size_bytes = 5866823
+# AAR 内唯一 native 库（与本地 APK 内的一致）。
+vendored_libgojni_path = "jni/arm64-v8a/libgojni.so"
+vendored_libgojni_sha256 = "662bf9a261b3964a8ff7bb892aa706c9f2338f8bb3a8243471ae9d424e75aca0"
+# core job 只验证“能从 pinned 上游重建”，不要求哈希相等（见文件头说明）。
+rebuilt_must_equal_vendored = false
+
+[artifacts]
+# scripts/build-stream-apk.sh 把产物写到该目录（仓库根相对路径）。
+dir = "artifacts/stream-android"
+# 文件名模板（<code> 为 versionCode，均为仓库内脚本固定命名）：
+#   tsubasa-stream-v310.34-<code>-arm64-debug.apk
+#   tsubasa-stream-v310.34-<code>-arm64-release-unsigned.apk
+#   tsubasa-stream-v310.34-<code>-arm64-release.apk   （仅签名后，由 CI 签名 job 产出）
+name_prefix = "tsubasa-stream"
+# 每次构建都会生成 SHA256SUMS、build-info.json、build-info.md。
+metadata = ["SHA256SUMS", "build-info.json", "build-info.md"]
+
+[release]
+# 发布 tag 形如 stream-v310.34-100000；push 该 tag（或在 tag 上 dispatch 且勾选 publish）时：
+# 先由 prepare 校验 tag commit 是默认分支祖先、versionCode 严格大于既有 stream-v* tag/release、
+# 同一 tag 无既有 Release；再进入受保护 environment `stream-release` 的 release job，
+# 签名 secrets 齐全时才创建 GitHub Release（不覆盖已有 Release）。
+tag_prefix = "stream-v"
+# 流模式 APK 是实验性产物，不抢占 GitHub 的 latest release 标记。
+latest = false
+
+[signing]
+# 签名 secrets 只应在 release job 中引用（建议保存为受保护 environment `stream-release` 的
+# Environment secrets，并配置 required reviewers；不要放 repository secrets）。只存名称，值不入库。
+# 四个都设置才算签名可用；只设置一部分时 release job 直接失败，而不是悄悄降级成 unsigned；
+# 一个都没有时 release job 警告并跳过签名/发布（只保留 debug/unsigned artifact）。
+keystore_base64 = "ANDROID_KEYSTORE_BASE64"
+keystore_password = "ANDROID_KEYSTORE_PASSWORD"
+key_alias = "ANDROID_KEY_ALIAS"
+key_password = "ANDROID_KEY_PASSWORD"
+# 沿用 docs/guide/signing.md 记录的现有 Tsubasa 发布证书（不新建证书）；alias 为 tsubasa。
+# 若以后确实更换发布密钥，必须同步更新此值（并把新证书指纹写进发布说明）；
+# 否则签名 job 会因证书指纹不匹配而拒绝发布。
+expected_alias = "tsubasa"
+# apksigner --print-certs 输出的证书 SHA-256（冒号分隔大写）。
+expected_certificate_sha256 = "03:BF:57:14:D7:19:8F:C5:DF:5B:11:26:2B:FF:E6:51:B3:31:2F:C8:74:07:F5:B4:C6:4A:A3:76:F6:FF:BD:02"
+# 签名后必须出现的 APK 签名方案（minSdk 26 时 apksigner 默认 v2；v1 不是必需）。
+required_signature_schemes = "v2"
+
+[baseline]
+# 移植前（上游原样，未改包名）的本地 debug 构建，仅作审计对照，不是本仓发布产物，
+# 也不参与 CI 的字节比对（CI 的 build job 用 vendored AAR；core job 重建的 AAR 另计）。
+label = "pre-port local debug baseline (upstream tree, not a release)"
+built_at = "2026-12-24T09:08:21+08:00"
+artifact = "yamabiko-v310.34-100000-arm64-debug.apk"
+sha256 = "88570c36421d2b0149bf3c2c0b3829ecc0e40c62f3196ee89f114fff3e83e50b"
+size_bytes = 23339820
+package = "io.github.aiyou1124.yamabiko.debug"
+version_code = 100000
+version_name = "310.34-100000"
+certificate_sha256 = "4ddfc0f9fde19022853d2940cf6c0cbd1209c78082b3850035b2f6cf752cacce"
+# 该基线 AAR 与 vendored AAR 相同（见 [core]）。
+aar_sha256 = "2e575277fd7c8db30a4e770186fcc8900b712281415e89fc24d9755c880dbc1e"
+libgojni_sha256 = "662bf9a261b3964a8ff7bb892aa706c9f2338f8bb3a8243471ae9d424e75aca0"
