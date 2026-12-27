@@ -53,7 +53,8 @@ fi
 command -v java >/dev/null 2>&1 || { echo "missing java; set JAVA_HOME" >&2; exit 77; }
 
 GRADLE_MODULE_CACHE=""
-for candidate in "${GRADLE_CACHE:-}" "$HOME/.gradle/caches/modules-2/files-2.1"; do
+for candidate in "${GRADLE_CACHE:-}" /root/.gradle/caches/modules-2/files-2.1 \
+    "$HOME/.gradle/caches/modules-2/files-2.1"; do
     if [[ -n "$candidate" && -d "$candidate/org.jetbrains.kotlin/kotlin-compiler-embeddable" ]]; then
         GRADLE_MODULE_CACHE="$candidate"
         break
@@ -86,9 +87,9 @@ COROUTINES="$(jar_of org.jetbrains.kotlinx kotlinx-coroutines-core-jvm 1.10.2)" 
     echo "kotlinx-coroutines-core-jvm jar not found" >&2; exit 77; }
 JSON_JAR="$(jar_of org.json json 20250517)" || { echo "org.json jar not found in Gradle cache" >&2; exit 77; }
 
-ANDROID_JAR="${ANDROID_JAR:-${ANDROID_HOME:-$HOME/tsubasa-tools/android}/platforms/android-35/android.jar}"
+ANDROID_JAR="${ANDROID_JAR:-${ANDROID_HOME:-$HOME/Android/Sdk}/platforms/android-35/android.jar}"
 if [[ ! -f "$ANDROID_JAR" ]]; then
-    for candidate in "${ANDROID_HOME:-$HOME/tsubasa-tools/android}"/platforms/android-*/android.jar; do
+    for candidate in "${ANDROID_HOME:-$HOME/Android/Sdk}"/platforms/android-*/android.jar "$HOME/tsubasa-tools/android/platforms/android-"*/android.jar; do
         [[ -f "$candidate" ]] && { ANDROID_JAR="$candidate"; break; }
     done
 fi

@@ -2,24 +2,31 @@
 
 Tsubasa 流模式的 Android MVP 客户端。基于固定版本的
 [aiyou1124/yamabiko-android](https://github.com/aiyou1124/yamabiko-android)
-`1073ee991c71ded6b790dd7a3aab9251f253a1c9` 移植，内置 Yamabiko `v310.34`
-（commit `90e58af184911a80f76281f2c586c2ca544f3592`）的 arm64 Go 核心绑定
+`1073ee991c71ded6b790dd7a3aab9251f253a1c9` 移植，内置 Yamabiko `v313.05`
+（commit `ae31ce7755e535a6d773ce695a1a6fff30d68308`）的 arm64 Go 核心绑定
 `app/libs/yamabiko.aar`。本目录是权威源码树；根目录的
 `scripts/build-stream-apk.sh` 负责构建与打包。
+
+> 2026-12-27：版本已升到 Yamabiko `v313.05`（其 `go.mod` 固定 Tsubasa 伪版本
+> `v1.313.6-0.20261227080004-14fe23b6c97e`，对应官方 08:04 UTC 重建归档）；`app/libs/yamabiko.aar`
+> 已从 `ae31ce7` 重建并入库（SHA-256 `f1652bb23e7ec5d3663e5942895e3264520c6f92b957debc40922b482051d142`，
+> `libgojni.so` `3b17ad4ad6dae6e2d482fd3fe25c5dd1b4636c2ac15cfecb8d66d54a45ba800a`），
+> 适配了 313.05 新增的 `PacketFlow.ChangeSettings` 回调（App 侧忽略运行时策略改写，退出只走完整重连）。
+> 本地单测 78/78、lint 0E/12W、`check-apk.sh` 79/79 通过；未签名发布、未真机回归。
 
 | 项目 | 值 |
 | --- | --- |
 | 应用名 | Tsubasa 流模式 |
 | release 包名 | `dev.reihard.tsubasa.stream` |
 | debug 包名 | `dev.reihard.tsubasa.stream.debug`（与 release 共存） |
-| versionCode / versionName | `<buildNumber>` / `310.34-<buildNumber>`，默认 100000 |
+| versionCode / versionName | `<buildNumber>` / `313.05-<buildNumber>`，默认 100000 |
 | SDK | minSdk 26 / targetSdk 35 / compileSdk 35 |
 | ABI | `arm64-v8a` |
-| 核心 | Yamabiko `v310.34`（Tsubasa `v1.310.34`），Go 1.27.x |
+| 核心 | Yamabiko `v313.05`（Tsubasa `v1.313.6-0.20261227080004-14fe23b6c97e`），Go 1.27.5（上游 `go.mod` 要求） |
 
 ## 构建
 
-在 WSL/Linux 中从 Tsubasa-Android 仓库根目录运行：
+在 WSL/Linux 中从本仓库根目录运行：
 
 ```bash
 bash scripts/build-stream-apk.sh                 # debug + 单元测试 + lint
@@ -40,7 +47,7 @@ JDK 17、Android SDK 与 Go。
 `--rebuild-core` 时使用 `YAMABIKO_UPSTREAM`（否则若存在
 `stream-android/.upstream/yamabiko` 就用它，否则按固定 commit 浅克隆到构建缓存
 `$TSUBASA_STREAM_BUILD_DIR/upstream-yamabiko`，不写仓库源码树），校验
-HEAD 必须等于 `90e58af184911a80f76281f2c586c2ca544f3592`，在临时副本中运行
+HEAD 必须等于 `ae31ce7755e535a6d773ce695a1a6fff30d68308`，在临时副本中运行
 `scripts/build-core.sh` 重建 AAR 和依赖许可；`build-info.json` 的
 `core.source` 会标明 `vendored` 或 `rebuilt`，并记录本次实际使用 AAR 的
 SHA-256。
@@ -97,21 +104,12 @@ release 固定 `debuggable=false`、`allowBackup=false`，`versionCode` 取
     连接中/已连接/重连之间更新。
   - 连接期间的 TOML 仅保存在进程内 `VpnRequest`，用于网络切换后重启核心；
     不写日志、不落盘明文、不进 Intent。
-- **二维码导入接口（留给 stream-qr）**：
+- **二维码与剪贴板导入**（`enroll/EnrollPayload.kt`、`ProfileEditor.kt`）：
   - 线格式：`tsubasa-stream://enroll/v1/<base64url(zlib(TOML))>`，RFC 1950
-    zlib、base64url 无 `=` padding（解码端兼容带 padding）、UTF-8 TOML、解压后
-    上限 256 KiB。
-  - `app/src/main/java/dev/reihard/tsubasa/stream/enroll/EnrollPayload.kt`：
-    `EnrollPayload.looksLikeEnrollment(raw)` 与 `EnrollPayload.decode(raw)`；
-    目前 `decode` 是 TODO 桩，对合法前缀返回 "扫码导入尚未启用"。
-  - `ProfileEditor.importEnrollment(raw)`：解码成功后复用现有
-    `edit(toml)` 打开预览/编辑页，**不自动保存、不自动连接**；失败只设置固定
-    错误文案。
-  - `MainActivity.importScannedEnrollment(raw)`：供 stream-qr 的扫码 Activity
-    回调调用；`MainActivity` 中已标注 TODO 位置（注册本地扫码 launcher）。
-    stream-qr 需要：本地扫码（不依赖 Play Services、不上传图片）、按上述格式
-    实现 `decode`（含 zip-bomb/尾随数据/校验和防护，严格 UTF-8，`checkProfile`
-    校验）、以及保存前的服务器预览 UI（脱敏、不显示密码）。
+    zlib、base64url（兼容带 padding）、UTF-8 TOML、解压后上限 256 KiB，严格校验尾随数据与解压比例。
+  - 扫码使用内置 CameraX + 本地 ZXing 解码（`qr/` 目录），不依赖 Google Play Services；
+    扫码与首页「粘贴配置码」共用同一解码与脱敏预览流程，**不自动保存、不自动连接**。
+  - 配置合并调用 `RoutePolicy.merge()`（`RoutePolicy.kt`），只由 App 写入 `[route]` 与 `[names]`。
 - 删除子目录内继承自基线的 `.github/workflows/android.yml`（GitHub 不执行子目录
   workflow，且本仓库的 CI 由根目录 workflow 负责）；`docs/updates.md` 改为说明。
 

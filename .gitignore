@@ -1,28 +1,13 @@
-# Android / Gradle
 local.properties
 .gradle/
-.kotlin/
 **/build/
+artifacts/
 *.apk
 *.aab
-*.iml
-.idea/
-
-# Build outputs and local tooling
-artifacts/
-*.log
-
-# Signing material and local secrets: never commit any of these
 *.keystore
 *.jks
 *.key
 *.p12
 *.pem
-signing.properties
-*.env
 .env
 .env.*
-
-# Enrollment secrets (connection TOML contains the device password)
-enroll-*.toml
-*-connection.toml

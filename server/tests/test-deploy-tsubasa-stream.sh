@@ -60,14 +60,14 @@ OUT_DIR="$DEFAULT_OUT_DIR"
 TUN_DEVICE="$TEST_ROOT/dev/net/tun"
 NFT_BIN="/usr/sbin/nft"
 
-# Test-only fake binary standing in for the pinned tsubasa-tun 310.34. The
+# Test-only fake binary standing in for the pinned tsubasa-tun 313.05. The
 # real pins remain unchanged in the script; tests override the expected hash
 # after sourcing so the installer's SHA-256 verification path is exercised.
 FAKE_BIN="$TEST_ROOT/fake/tsubasa-tun"
 cat >"$FAKE_BIN" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
-    -version) echo "tsubasa-tun 310.34 (wire protocol 2; go1.27.3 linux/amd64; test fake)" ;;
+    -version) echo "tsubasa-tun 313.05 (wire protocol 2; go1.27.5 linux/amd64; test fake)" ;;
     *) exit 0 ;;
 esac
 EOF
@@ -78,7 +78,7 @@ FAKE_BIN2="$TEST_ROOT/fake/tsubasa-tun-v2"
 cat >"$FAKE_BIN2" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
-    -version) echo "tsubasa-tun 310.34 (wire protocol 2; go1.27.3 linux/amd64; test fake v2)" ;;
+    -version) echo "tsubasa-tun 313.05 (wire protocol 2; go1.27.5 linux/amd64; test fake v2)" ;;
     *) exit 0 ;;
 esac
 EOF
@@ -89,7 +89,7 @@ FAKE_BIN3="$TEST_ROOT/fake/tsubasa-tun-v3"
 cat >"$FAKE_BIN3" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
-    -version) echo "tsubasa-tun 310.34 (wire protocol 2; go1.27.3 linux/amd64; test fake v3)" ;;
+    -version) echo "tsubasa-tun 313.05 (wire protocol 2; go1.27.5 linux/amd64; test fake v3)" ;;
     *) exit 0 ;;
 esac
 EOF
@@ -420,7 +420,7 @@ reset_env() {
 
     # Pre-existing resources that must never be modified by our script.
     mkdir -p "$OPT_ROOT"
-    printf 'existing shared tsubasa-tun 310.34 (fake stand-in)\n' >"$OPT_ROOT/tsubasa-tun"
+    printf 'existing shared tsubasa-tun 313.05 (fake stand-in)\n' >"$OPT_ROOT/tsubasa-tun"
     chmod 755 "$OPT_ROOT/tsubasa-tun"
     local u
     for u in tsubasa-wg.service tsubasa-test-stream.service sing-box.service; do
@@ -481,7 +481,7 @@ test_arguments() {
     reset_env
     run_main --version
     expect_ok "--version"
-    assert_contains "$TEST_ROOT/last.out" "tsubasa-tun 310.34" "--version names the pinned tsubasa-tun"
+    assert_contains "$TEST_ROOT/last.out" "tsubasa-tun 313.05" "--version names the pinned tsubasa-tun"
     run_main --help
     expect_ok "--help"
     assert_contains "$TEST_ROOT/last.out" "tsubasa-stream://enroll/v1/" "--help documents the enrollment URI"
@@ -522,7 +522,7 @@ test_dry_run_fresh() {
     assert_eq "$(count_calls 'curl ')" "0" "dry-run did not call curl"
 
     # A URL dry-run must not download anything.
-    run_main --dry-run install --tsubasa-url "https://invalid.example/tsubasa-310.34-linux-amd64.tar.gz"
+    run_main --dry-run install --tsubasa-url "https://invalid.example/tsubasa-313.05-linux-amd64.tar.gz"
     expect_ok "dry-run install (URL)"
     assert_contains "$TEST_ROOT/last.err" "would download" "dry-run describes the download plan"
     assert_eq "$(count_calls 'curl ')" "0" "URL dry-run did not download"
@@ -561,11 +561,12 @@ test_install_and_qr() {
     assert_contains "$TSUBASA_LICENSE" "PolyForm Noncommercial License 1.0.0" "LICENSE text names PolyForm Noncommercial 1.0.0"
     assert_contains "$TSUBASA_NOTICE" "Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)" "NOTICE carries the upstream Required Notice"
     assert_contains "$STATE_FILE" "TSUBASA_SHA256=$FAKE_BIN_SHA" "state records pinned hash"
-    assert_contains "$STATE_FILE" "TSUBASA_VERSION=310.34" "state records pinned version"
+    assert_contains "$STATE_FILE" "TSUBASA_VERSION=313.05" "state records pinned version"
     assert_contains "$STATE_FILE" "SERVER_HOST=203.0.113.10" "server host auto-detected"
     assert_contains "$STATE_FILE" "IP_FORWARD_ORIGINAL=0" "original ip_forward recorded"
 
-    assert_contains "$TSUBASA_UNIT" "ExecStart=$TSUBASA_BIN -mode server -listen 0.0.0.0:18447 -tun-addr 10.10.0.1/24 -tun tsubasa-stream -fec -obfs -streams -peers $PEERS_FILE -transport udp" "unit runs tsubasa-tun server with expected flags"
+    assert_contains "$TSUBASA_UNIT" "ExecStart=$TSUBASA_BIN -mode server -listen 0.0.0.0:18447 -tun-addr 10.10.0.1/24 -tun tsubasa-stream -fec -obfs -streams -multi -peers $PEERS_FILE -transport udp -firewall=false" "unit runs tsubasa-tun server with expected flags"
+    assert_contains "$TSUBASA_UNIT" "-firewall=false" "unit disables upstream extra firewall table and free-port diversion"
     if grep '^ExecStart=' "$TSUBASA_UNIT" | grep -qF -- " -gateway"; then
         not_ok "ExecStart does not pass -gateway"
     else
@@ -658,7 +659,7 @@ PY
     fi
 
     # Existing shared resources and services must be untouched.
-    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 310.34 (fake stand-in)" "shared /opt/tsubasa/tsubasa-tun untouched"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.05 (fake stand-in)" "shared /opt/tsubasa/tsubasa-tun untouched"
     assert_eq "$(cat "$FAKE/nft/inet_tsubasa_wg")" "foreign nft table inet tsubasa_wg" "foreign nft table untouched"
     local u
     for u in tsubasa-wg.service tsubasa-test-stream.service sing-box.service; do
@@ -675,7 +676,7 @@ PY
     expect_ok "status succeeds after install"
     assert_contains "$TEST_ROOT/last.out" "phone-01" "status lists device name"
     assert_contains "$TEST_ROOT/last.out" "udp/18447" "status shows the port"
-    assert_contains "$TEST_ROOT/last.out" "tsubasa-tun: 310.34 (amd64)" "status shows the installed architecture"
+    assert_contains "$TEST_ROOT/last.out" "tsubasa-tun: 313.05 (amd64)" "status shows the installed architecture"
     assert_not_secret "status does not print passwords" "$pw" "$TEST_ROOT/last.out" "$TEST_ROOT/last.err"
     run_main doctor
     expect_ok "doctor passes after install"
@@ -685,7 +686,7 @@ PY
 test_archive_licenses() {
     printf '\n[archive LICENSE/NOTICE extraction]\n'
     reset_env
-    local staging="$TEST_ROOT/archive-stage/tsubasa-310.34-linux-amd64"
+    local staging="$TEST_ROOT/archive-stage/tsubasa-313.05-linux-amd64"
     local archive="$TEST_ROOT/fake/release-with-license.tar.gz"
     rm -rf -- "$TEST_ROOT/archive-stage" "$archive"
     mkdir -p "$staging"
@@ -693,7 +694,7 @@ test_archive_licenses() {
     chmod 755 "$staging/tsubasa-tun"
     printf '# PolyForm Noncommercial License 1.0.0\nUPSTREAM ARCHIVE LICENSE MARKER\n' >"$staging/LICENSE"
     printf 'Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)\nUPSTREAM ARCHIVE NOTICE MARKER\n' >"$staging/NOTICE"
-    tar -czf "$archive" -C "$TEST_ROOT/archive-stage" tsubasa-310.34-linux-amd64
+    tar -czf "$archive" -C "$TEST_ROOT/archive-stage" tsubasa-313.05-linux-amd64
     run_main install --tsubasa-url "file://$archive" --device phone-01
     expect_ok "install from a release archive succeeds (offline file:// via curl stub)"
     assert_contains "$TSUBASA_LICENSE" "UPSTREAM ARCHIVE LICENSE MARKER" "LICENSE is taken from the archive"
@@ -798,7 +799,7 @@ test_upgrade() {
     assert_eq "$(count_calls 'systemctl restart')" "0" "no-op upgrade does not restart the service"
     assert_eq "$(device_field phone-01 PASSWORD)" "$pw" "no-op upgrade preserves password"
 
-    # A different pinned build (same 310.34 version string) replaces the binary.
+    # A different pinned build (same 313.05 version string) replaces the binary.
     TSUBASA_TUN_SHA256_AMD64="$FAKE_BIN2_SHA"
     run_main upgrade --tsubasa-bin "$FAKE_BIN2"
     expect_ok "upgrade replaces the binary with the newly pinned build"
@@ -827,6 +828,40 @@ test_upgrade() {
     TSUBASA_TUN_SHA256_AMD64="$FAKE_BIN_SHA"
 }
 
+test_cross_version_upgrade() {
+    printf '\n[cross-version upgrade (312.25 state -> 313.05 pin)]\n'
+    reset_env
+    install_ok --device phone-01
+    local pw to1
+    pw="$(device_field phone-01 PASSWORD)"
+    to1="$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')"
+
+    # Simulate an existing 312.25 deployment: state and installed binary still on
+    # the old build, unit without -firewall=false.
+    sed -i 's/^TSUBASA_VERSION=313\.05$/TSUBASA_VERSION=312.25/' "$STATE_FILE"
+    printf 'old 312.25 binary bytes\n' >"$TSUBASA_BIN"
+    chmod 755 "$TSUBASA_BIN"
+    sed -i 's/ -firewall=false$//' "$TSUBASA_UNIT"
+
+    run_main doctor
+    expect_fail "doctor reports version mismatch on old 312.25 deployment"
+    assert_contains "$TEST_ROOT/last.out" "state records script version" "doctor names the failing state version check"
+
+    run_main upgrade --dry-run
+    expect_ok "cross-version upgrade --dry-run succeeds on 312.25 state"
+
+    run_main upgrade --tsubasa-bin "$FAKE_BIN"
+    expect_ok "cross-version upgrade from 312.25 state succeeds"
+    assert_eq "$(sha256sum "$TSUBASA_BIN" | awk '{print $1}')" "$FAKE_BIN_SHA" "upgrade replaced the 312.25 binary with 313.05"
+    assert_contains "$STATE_FILE" "TSUBASA_VERSION=313.05" "upgrade updated state TSUBASA_VERSION to 313.05"
+    assert_contains "$STATE_FILE" "TSUBASA_SHA256=$FAKE_BIN_SHA" "state records pinned SHA-256"
+    assert_contains "$TSUBASA_UNIT" "-firewall=false" "upgrade wrote the hardened ExecStart with -firewall=false"
+    assert_eq "$(device_field phone-01 PASSWORD)" "$pw" "cross-version upgrade preserves device password"
+    assert_eq "$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')" "$to1" "cross-version upgrade preserves client TOML bytes"
+    run_main doctor
+    expect_ok "doctor passes after cross-version upgrade"
+}
+
 test_rollback_fresh() {
     printf '\n[rollback: fresh install]\n'
     reset_env
@@ -849,7 +884,7 @@ test_rollback_fresh() {
     assert_no_file "$FAKE/enabled/tsubasa-stream-firewall.service" "rollback disabled firewall unit"
     assert_no_file "$FAKE/enabled/tsubasa-stream.service" "rollback disabled service unit"
     assert_file "$FAKE/nft/inet_tsubasa_wg" "foreign nft table still present"
-    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 310.34 (fake stand-in)" "shared binary untouched"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.05 (fake stand-in)" "shared binary untouched"
     assert_no_file "$OPT_ROOT/tsubasa-stream" "foreign /opt/tsubasa preserved without our subdir"
     assert_eq "$(cat "$FAKE/units/sing-box.service")" "active" "foreign sing-box untouched"
 
@@ -956,7 +991,7 @@ test_conflicts() {
     run_main install --tsubasa-bin "$FAKE_BIN2"
     expect_fail "candidate with a non-pinned SHA-256 is refused"
     assert_no_file "$STATE_DIR" "hash mismatch left no state"
-    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 310.34 (fake stand-in)" "hash mismatch left shared binary untouched"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.05 (fake stand-in)" "hash mismatch left shared binary untouched"
 }
 
 test_overrides() {
@@ -1019,7 +1054,7 @@ test_uninstall() {
     assert_file "$OUT_DIR/phone-01.png" "client PNG is intentionally left for manual destruction"
     assert_eq "$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')" "$toml_hash" "left client TOML unchanged"
     assert_eq "$(sha256sum "$OUT_DIR/phone-01.png" | awk '{print $1}')" "$png_hash" "left client PNG unchanged"
-    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 310.34 (fake stand-in)" "shared /opt/tsubasa/tsubasa-tun untouched by uninstall"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.05 (fake stand-in)" "shared /opt/tsubasa/tsubasa-tun untouched by uninstall"
     assert_eq "$(cat "$FAKE/nft/inet_tsubasa_wg")" "foreign nft table inet tsubasa_wg" "foreign nft table untouched by uninstall"
     local u
     for u in tsubasa-wg.service tsubasa-test-stream.service sing-box.service; do
@@ -1035,7 +1070,7 @@ test_uninstall() {
     run_main uninstall
     expect_ok "second uninstall is idempotent"
     assert_contains "$TEST_ROOT/last.err" "nothing to remove" "second uninstall finds nothing to remove"
-    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 310.34 (fake stand-in)" "second uninstall still leaves shared binary"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.05 (fake stand-in)" "second uninstall still leaves shared binary"
     assert_file "$OUT_DIR/phone-01.toml" "second uninstall leaves client configs"
     assert_eq "$(cat "$FAKE/ip_forward")" "0" "second uninstall leaves ip_forward 0"
 }
@@ -1088,6 +1123,7 @@ main_tests() {
     test_idempotent
     test_new_device
     test_upgrade
+    test_cross_version_upgrade
     test_rollback_fresh
     test_rollback_new_device
     test_conflicts

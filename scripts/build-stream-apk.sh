@@ -17,16 +17,16 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/stream-android"
 ART="$ROOT/artifacts/stream-android"
 
-CORE_TAG="v310.34"
+CORE_TAG="v313.05"
 BASELINE_COMMIT="1073ee991c71ded6b790dd7a3aab9251f253a1c9"
-UPSTREAM_COMMIT="90e58af184911a80f76281f2c586c2ca544f3592"
+UPSTREAM_COMMIT="ae31ce7755e535a6d773ce695a1a6fff30d68308"
 UPSTREAM_REPO="https://github.com/AFK-in-RL/yamabiko.git"
 NDK_VERSION="28.2.13676358"
 # Pinned Android build-tools (versions.lock: build_tools = "35.0.0"). aapt2,
 # apksigner and zipalign are used for the APK read-back assertions below.
 BUILD_TOOLS_VERSION="35.0.0"
 # Release signing certificate fingerprint pinned by versions.lock and
-# docs/guide/signing.md. A locally signed release with any other certificate
+# versions.lock [signing]. A locally signed release with any other certificate
 # fails verification instead of being reported as a release artifact.
 RELEASE_CERT_SHA256="03:BF:57:14:D7:19:8F:C5:DF:5B:11:26:2B:FF:E6:51:B3:31:2F:C8:74:07:F5:B4:C6:4A:A3:76:F6:FF:BD:02"
 
@@ -47,7 +47,7 @@ Options:
   --build-number N        Android versionCode / versionName suffix (default $BUILD_NUMBER or 100000).
   --skip-tests            Do not run unit tests, lint or assembleDebugAndroidTest.
   --rebuild-core          Rebuild app/libs/yamabiko.aar from pinned Yamabiko upstream
-                          (commit 90e58af1...; uses $YAMABIKO_UPSTREAM, else
+                          (commit ae31ce77...; uses $YAMABIKO_UPSTREAM, else
                           stream-android/.upstream/yamabiko if present, else clones the
                           pinned commit into the build cache).
   -h, --help              Show this help.
@@ -65,7 +65,7 @@ Environment:
                                    into a private temporary file and removed afterwards;
                                    never passed to tests/lint)
 
-Outputs: artifacts/stream-android/tsubasa-stream-v310.34-<code>-arm64-{debug,release,release-unsigned}.apk,
+Outputs: artifacts/stream-android/tsubasa-stream-v313.05-<code>-arm64-{debug,release,release-unsigned}.apk,
          SHA256SUMS, build-info.json, build-info.md
 
 Every APK is read back with build-tools 35.0.0 (aapt2/apksigner/zipalign): package,
@@ -215,6 +215,23 @@ fi
     die "core-version.txt does not match $CORE_TAG"
 AAR_SHA="$(sha256sum "$WORK/app/libs/yamabiko.aar" | awk '{print $1}')"
 echo "core AAR: source=$CORE_SOURCE sha256=$AAR_SHA"
+if [[ "$CORE_SOURCE" == "vendored" ]]; then
+    # The vendored AAR must be the one versions.lock pins. Without this check a
+    # stale AAR (e.g. the previous upstream) would be packed into an APK whose
+    # versionName/BuildConfig already name the new core. A "PENDING_*" pin means
+    # the lock was bumped but the AAR has not been rebuilt yet: refuse to build.
+    LOCK_AAR_SHA="$(python3 - "$ROOT/versions.lock" <<'PY'
+import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    print(tomllib.load(f)["core"]["vendored_aar_sha256"])
+PY
+)"
+    case "$LOCK_AAR_SHA" in
+        PENDING_*) die "versions.lock core.vendored_aar_sha256 is '$LOCK_AAR_SHA': rebuild the AAR from $CORE_TAG and backfill the lock before building" ;;
+    esac
+    [[ "$AAR_SHA" == "$LOCK_AAR_SHA" ]] || \
+        die "app/libs/yamabiko.aar sha256=$AAR_SHA does not match versions.lock core.vendored_aar_sha256=$LOCK_AAR_SHA (rebuild with --rebuild-core and update the lock, or restore the pinned AAR)"
+fi
 
 # --- Signing environment (keystore stays outside the repository) ---
 # Copy signing inputs into shell variables and remove them from the process
@@ -686,7 +703,7 @@ lines += [
     "## Provenance",
     "",
     f"- Android baseline: `aiyou1124/yamabiko-android` @ `{os.environ['BI_BASELINE_COMMIT']}` (ported into `stream-android/`)",
-    f"- Yamabiko upstream: `AFK-in-RL/yamabiko` @ `{os.environ['BI_UPSTREAM_COMMIT']}` (tag `v310.34`)",
+    f"- Yamabiko upstream: `AFK-in-RL/yamabiko` @ `{os.environ['BI_UPSTREAM_COMMIT']}` (tag `{os.environ['BI_CORE_TAG']}`)",
     f"- Core tag: `{os.environ['BI_CORE_TAG']}`; source: **{os.environ['BI_CORE_SOURCE']}**; `app/libs/yamabiko.aar` SHA-256 `{os.environ['BI_AAR_SHA']}`",
     "- `core.source=vendored` means the AAR checked in under `stream-android/app/libs/` was used; `rebuilt` means `--rebuild-core` rebuilt it from the pinned upstream checkout.",
     "",

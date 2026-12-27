@@ -47,7 +47,8 @@ fi
 command -v java >/dev/null 2>&1 || { echo "missing java; set JAVA_HOME" >&2; exit 77; }
 
 GRADLE_MODULE_CACHE=""
-for candidate in "${GRADLE_CACHE:-}" "$HOME/.gradle/caches/modules-2/files-2.1"; do
+for candidate in "${GRADLE_CACHE:-}" /root/.gradle/caches/modules-2/files-2.1 \
+    "$HOME/.gradle/caches/modules-2/files-2.1"; do
     if [[ -n "$candidate" && -d "$candidate/org.jetbrains.kotlin/kotlin-compiler-embeddable" ]]; then
         GRADLE_MODULE_CACHE="$candidate"
         break

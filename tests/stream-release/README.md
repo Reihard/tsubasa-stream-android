@@ -1,8 +1,8 @@
 # tests/stream-release — 流模式 MVP 独立验收脚本（QA 只读工具）
 
-这些脚本只做**读取与临时沙箱**，不是构建脚本，也不修改产品代码。它们最初用于
-发布验收和分流重构验收（2026-12-24/25），在 WSL Ubuntu（root）验证过；
-除 `check-apk.sh` 外都需要 root 以复用 `deploy-tsubasa-stream.sh` 的 root 目录安全检查。
+这些脚本只做**读取与临时沙箱**，不是构建脚本，也不修改产品代码。它们在 WSL Ubuntu
+上运行；除 `check-apk.sh` 外都需要 root 以复用 `deploy-tsubasa-stream.sh` 的 root
+目录安全检查。历史真机验收报告保存在私有开发仓中，不随本公开仓分发。
 
 | 脚本 | 作用 | 需要的工具 |
 | --- | --- | --- |
@@ -18,14 +18,14 @@
 # 在仓库根目录，WSL Ubuntu root
 sudo bash tests/stream-release/roundtrip.sh
 sudo bash tests/stream-release/routing-roundtrip.sh
-sudo bash tests/stream-release/check-apk.sh artifacts/stream-android/tsubasa-stream-v310.34-100000-arm64-debug.apk debug
-sudo bash tests/stream-release/check-apk.sh artifacts/stream-android/tsubasa-stream-v310.34-100000-arm64-release.apk release
+sudo bash tests/stream-release/check-apk.sh artifacts/stream-android/tsubasa-stream-v313.05-100000-arm64-debug.apk debug
+sudo bash tests/stream-release/check-apk.sh artifacts/stream-android/tsubasa-stream-v313.05-100000-arm64-release.apk release
 ```
 
-可选环境变量：`JAVA_HOME`（默认自动探测 `$JAVA_HOME`，其次 `$HOME/tsubasa-tools/jdk17`）、
-`BUILD_TOOLS`（默认 `$ANDROID_HOME/build-tools/35.0.0`）、
-`GRADLE_CACHE`（Kotlin 编译器所在的 Gradle module cache，默认 `$HOME/.gradle/caches/modules-2/files-2.1`）、`ANDROID_JAR`（默认
-`$ANDROID_HOME/platforms/android-35/android.jar`，仅 `routing-roundtrip.sh`
+可选环境变量：`JAVA_HOME`（默认自动探测系统 `java` 或 `$HOME/tsubasa-tools/jdk17`）、
+`BUILD_TOOLS`（默认 `${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/35.0.0`）、
+`GRADLE_CACHE`（Kotlin 编译器所在的 Gradle module cache）、`ANDROID_JAR`（默认
+`${ANDROID_HOME:-$HOME/Android/Sdk}/platforms/android-35/android.jar`，仅 `routing-roundtrip.sh`
 编译 `RouteStore.kt` 时需要；运行时只用 org.json jar）。
 
 ## 说明与边界
@@ -46,4 +46,4 @@ sudo bash tests/stream-release/check-apk.sh artifacts/stream-android/tsubasa-str
   release 会强制校验证书 SHA-256 必须等于 pin `03:BF:…:BD:02`。
 - `check-apk.sh` 对 debug 包强制校验证书为 Android Debug（`4D:DF:…:AC:CE`）。
 - 真机测试（安装、授权、扫码、连接、出口 IP、网络切换、logcat、卸载）不在这些
-  脚本范围内，需要一台 `adb devices` 可见的 Android 设备。
+  脚本范围内，需要一台 `adb devices` 可见的 H8296；报告里标为 NOT RUN。

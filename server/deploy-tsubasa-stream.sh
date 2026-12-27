@@ -7,20 +7,23 @@
 # It never edits the existing tsubasa-wg / tsubasa-test-* / sing-box services,
 # /opt/tsubasa/tsubasa-tun, or any nftables table other than its own.
 #
-# Version lock (docs/design/stream-mvp-plan.md):
-#   tsubasa-tun 310.34 (wire protocol 2).  Only the pinned builds below are
+# Version lock (docs/guide/server-deploy.md):
+#   tsubasa-tun 313.05 (wire protocol 2; generation of 310, works with any 310
+#   at the other end).  Only the pinned builds below are
 #   accepted; --tsubasa-bin / --tsubasa-url are alternate *sources* for the
 #   same pinned bytes, not a way to install another version.
 #
-#   Official release: https://github.com/AFK-in-RL/tsubasa/releases/tag/v310.34
-#   Checksums:        .../download/v310.34/SHA256SUMS-310.34
-#   linux-amd64 archive sha256 87b4f806264790dadaeedad9dcbf9487d030bc99ab29b43a58f0e0d73bc1889b
-#     member tsubasa-tun      781126bb3a315181297214df511b86d0c014db1fc5b7dbaab2db5944eec1ea0a
-#   linux-arm64 archive sha256 ce67d244425cf653247c830b78444020f6c2f546644ac5fa487f9588080dbb2a
-#     member tsubasa-tun      7c4a24a41a498390e50f381f1249e7c21ab26af28320e71ea45af4187bdc9dcc
-#   Both archive hashes match the official SHA256SUMS-310.34; both member
-#   hashes were computed from the downloaded archives on 2026-12-24. The
-#   amd64 member reports "tsubasa-tun 310.34 (wire protocol 2; ... linux/amd64)".
+#   Official release: https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.05
+#   Checksums:        .../download/v313.05/SHA256SUMS-313.05
+#   Archives as rebuilt at 2026-12-27 08:04 UTC (include commit 14fe23b socket fix):
+#   linux-amd64 archive sha256 1f933f51f209799c05dcd6e185f9537d0cee3c7579fdb1b1594e8083e575e0b9
+#     member tsubasa-tun      40264510f81234fac3ce98184633219e4b2f2d7b35d629fb9d89f6a1d7ef4736
+#   linux-arm64 archive sha256 383af906033123ada0805462d4193f91bc6bd2151b053a78883da6e5521f99cd
+#     member tsubasa-tun      ffbcab704f06ff8b6c43f3abe303167340ee3f4f65b24af9a2b192ccf6c1f310
+#   Both archive hashes match the official SHA256SUMS-313.05 (its own sha256
+#   9a37d2dc3d60ea5ed690994c7f883884b4b528b7a9fc738a471b2ecac1921fe1); both
+#   member hashes were computed from the downloaded archives on 2026-12-27. The
+#   amd64 member reports "tsubasa-tun 313.05 (wire protocol 2; go1.27.5 linux/amd64; fec gfni)".
 #
 # Design notes:
 #   * The service is started WITHOUT tsubasa-tun's own -gateway flag. Upstream
@@ -30,6 +33,13 @@
 #     service cannot race or undo the host rules, and uninstall removes exactly
 #     those rules. Packet forwarding itself is the kernel's job and does not
 #     depend on -gateway.
+#     Likewise 313.05's -firewall (default true) is disabled explicitly. With it
+#     on, upstream creates an extra nft table tsubasa_<PORT>, inserts accept rules
+#     into host refusal chains (iptables/nft/firewalld), and redirects "free" host
+#     UDP ports to this server. On a multi-service host we keep firewall,
+#     NAT and sysctl ownership solely in this script's table inet tsubasa_stream
+#     (which already accepts udp/$LISTEN_PORT and handles forward/NAT for $TUN_IF)
+#     and never divert other UDP ports.
 #   * Every device gets its own 256-bit password and its own tunnel address
 #     through tsubasa-tun's -peers file (one shared TSUBASA_PASSWORD is never
 #     configured). `new-device` appends a section atomically and sends SIGHUP;
@@ -42,7 +52,7 @@
 #     [streams]). It never contains [route], [names], [apps] or [gateway]:
 #     the routing policy (global / CN-direct / custom) belongs to the Android
 #     App, which merges its own choice with the imported connection config.
-#     See docs/design/stream-routing-app-policy.md.
+#     See docs/guide/server-deploy.md and docs/design/why-streams-313.md.
 #   * Client enrollment QR text is exactly:
 #         tsubasa-stream://enroll/v1/<base64url(zlib(TOML))>
 #     with a standard RFC1950 zlib stream (Python zlib.compress), base64url
@@ -57,7 +67,7 @@
 #
 # Subcommands: install, status, doctor, upgrade, uninstall, show-qr, new-device.
 # Every command accepts --dry-run. Mutating commands require root.
-# See docs/guide/stream-server-install.md. Do not run with `bash -x`.
+# See docs/guide/server-deploy.md. Do not run with `bash -x`.
 
 set -euo pipefail
 umask 077
@@ -68,13 +78,13 @@ MARKER="# Managed by deploy-tsubasa-stream.sh"
 STATE_MARKER="MANAGED_BY=deploy-tsubasa-stream.sh"
 STATE_VERSION="1"
 
-TSUBASA_TUN_VERSION="310.34"
-TSUBASA_TUN_SHA256_AMD64="781126bb3a315181297214df511b86d0c014db1fc5b7dbaab2db5944eec1ea0a"
-TSUBASA_TUN_SHA256_ARM64="7c4a24a41a498390e50f381f1249e7c21ab26af28320e71ea45af4187bdc9dcc"
-TSUBASA_ARCHIVE_SHA256_AMD64="87b4f806264790dadaeedad9dcbf9487d030bc99ab29b43a58f0e0d73bc1889b"
-TSUBASA_ARCHIVE_SHA256_ARM64="ce67d244425cf653247c830b78444020f6c2f546644ac5fa487f9588080dbb2a"
-TSUBASA_DEFAULT_URL_AMD64="https://github.com/AFK-in-RL/tsubasa/releases/download/v310.34/tsubasa-310.34-linux-amd64.tar.gz"
-TSUBASA_DEFAULT_URL_ARM64="https://github.com/AFK-in-RL/tsubasa/releases/download/v310.34/tsubasa-310.34-linux-arm64.tar.gz"
+TSUBASA_TUN_VERSION="313.05"
+TSUBASA_TUN_SHA256_AMD64="40264510f81234fac3ce98184633219e4b2f2d7b35d629fb9d89f6a1d7ef4736"
+TSUBASA_TUN_SHA256_ARM64="ffbcab704f06ff8b6c43f3abe303167340ee3f4f65b24af9a2b192ccf6c1f310"
+TSUBASA_ARCHIVE_SHA256_AMD64="1f933f51f209799c05dcd6e185f9537d0cee3c7579fdb1b1594e8083e575e0b9"
+TSUBASA_ARCHIVE_SHA256_ARM64="383af906033123ada0805462d4193f91bc6bd2151b053a78883da6e5521f99cd"
+TSUBASA_DEFAULT_URL_AMD64="https://github.com/AFK-in-RL/tsubasa/releases/download/v313.05/tsubasa-313.05-linux-amd64.tar.gz"
+TSUBASA_DEFAULT_URL_ARM64="https://github.com/AFK-in-RL/tsubasa/releases/download/v313.05/tsubasa-313.05-linux-arm64.tar.gz"
 
 # ---- paths and constants (tests override these after sourcing) --------------
 OPT_ROOT="/opt/tsubasa"
@@ -211,14 +221,14 @@ install options:
   --device NAME        Name of the first device (default phone-01). Re-running
                        install keeps existing devices; naming a new device adds it.
   --tsubasa-bin PATH   Install tsubasa-tun from an existing local file. Its
-                       SHA-256 must equal the pinned 310.34 hash for this CPU.
+                        SHA-256 must equal the pinned 313.05 hash for this CPU.
   --tsubasa-url URL    Download from a mirror. A .tar.gz is expected to contain
                        tsubasa-tun; the member must match the pinned hash.
   --dry-run            Validate and print the plan; write/download nothing.
 
 upgrade options:
   --tsubasa-bin PATH / --tsubasa-url URL / --dry-run
-  Re-applies the pinned 310.34 binary and managed files; keeps server host,
+  Re-applies the pinned 313.05 binary and managed files; keeps server host,
   port, devices, passwords and out-dir. No other version is accepted.
 
 new-device [name]:
@@ -368,8 +378,11 @@ load_state() {
     local v
     v="$(state_get VERSION || true)"
     [[ "$v" == "$STATE_VERSION" ]] || die "unsupported state version '$v' in $STATE_FILE"
-    v="$(state_get TSUBASA_VERSION || true)"
-    [[ "$v" == "$TSUBASA_TUN_VERSION" ]] || die "state records tsubasa-tun '$v'; this script is pinned to $TSUBASA_TUN_VERSION (refusing to mix versions)"
+    # TSUBASA_VERSION in state is intentionally NOT hard-rejected here:
+    # an existing deployment may have been installed by an older script pin
+    # (e.g. 312.25 upgraded by a 313.05 script via `upgrade` or re-`install`).
+    # run_install re-resolves and hash-verifies the pinned binary and rewrites
+    # state/unit; `doctor` flags a mismatch via state_version_ok until then.
     v="$(state_get LISTEN_PORT || true)"
     if [[ -n "$v" ]]; then
         validate_port "$v" || die "stored LISTEN_PORT is invalid: $v"
@@ -911,9 +924,14 @@ Wants=network-online.target tsubasa-stream-firewall.service
 
 [Service]
 Type=exec
-# No -gateway: this script owns ip_forward and nftables NAT. No -password:
-# each device's secret is read by tsubasa-tun from the root-only peers file.
-ExecStart=$TSUBASA_BIN -mode server -listen 0.0.0.0:$LISTEN_PORT -tun-addr $SERVER_TUN_ADDR -tun $TUN_IF -fec -obfs -streams -peers $PEERS_FILE -transport udp
+# No -gateway and -firewall=false: this script solely owns ip_forward and nftables
+# rules in table inet tsubasa_stream. Leaving 313.05's -firewall=true default on
+# would add a second nft table tsubasa_<PORT>, edit host refusal chains and divert
+# otherwise-unbound UDP ports on a host that runs other tunnels.
+# No -password: each device's secret is read by tsubasa-tun from the root-only
+# peers file. -multi (required since 312.25 for more than one device): without
+# it two devices on one server take turns and UDP answers go to the wrong one.
+ExecStart=$TSUBASA_BIN -mode server -listen 0.0.0.0:$LISTEN_PORT -tun-addr $SERVER_TUN_ADDR -tun $TUN_IF -fec -obfs -streams -multi -peers $PEERS_FILE -transport udp -firewall=false
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=5s
@@ -1224,7 +1242,7 @@ builtin_notice_text() {
     cat <<'NOTICE_EOF'
 Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)
 
-tsubasa-tun 310.34 — https://github.com/AFK-in-RL/tsubasa/releases/tag/v310.34
+tsubasa-tun 313.05 — https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.05
 Licensed under PolyForm Noncommercial License 1.0.0:
 https://polyformproject.org/licenses/noncommercial/1.0.0/
 Noncommercial use only unless separately licensed by the licensor.
@@ -1251,7 +1269,7 @@ install_legal_file() {
             content="$(builtin_notice_text)"
         fi
         atomic_write "$target" 0644 <<<"$content"
-        log "installed built-in $kind fallback at $target (0644); upstream source: https://github.com/AFK-in-RL/tsubasa/releases/tag/v310.34"
+        log "installed built-in $kind fallback at $target (0644); upstream source: https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.05"
     fi
 }
 
@@ -1592,7 +1610,7 @@ run_checks() {
         local line
         line="$(grep -m1 '^ExecStart=' "$TSUBASA_UNIT" 2>/dev/null)" || return 1
         [[ "$line" == "ExecStart=$TSUBASA_BIN -mode server -listen 0.0.0.0:$LISTEN_PORT "* ]] || return 1
-        [[ "$line" == *" -tun-addr $SERVER_TUN_ADDR -tun $TUN_IF -fec -obfs -streams -peers $PEERS_FILE "* ]] || return 1
+        [[ "$line" == *" -tun-addr $SERVER_TUN_ADDR -tun $TUN_IF -fec -obfs -streams -multi -peers $PEERS_FILE -transport udp -firewall=false"* ]] || return 1
         [[ "$line" != *" -gateway"* && "$line" != *" -password"* ]]
     }
     unit_hardening_ok() {

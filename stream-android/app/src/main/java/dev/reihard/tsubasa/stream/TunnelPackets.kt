@@ -39,6 +39,19 @@ internal class TunnelPackets : PacketFlow {
         }
     }
 
+    /**
+     * Yamabiko 313.05 added PacketFlow.ChangeSettings for its mesh / switch-exit
+     * feature: when no exit is selected it asks Android to route only `inside`
+     * networks. This app always connects with a fixed exit and never calls
+     * /switch or mesh controls, and RoutePolicy owns routing on Android rather
+     * than the core's `outside` table, so a runtime settings push must not
+     * rebuild or narrow the VPN interface behind the user's back.
+     * It must return promptly and never throw across JNI.
+     */
+    override fun changeSettings(settings: String?) {
+        // Intentionally ignored: exit changes go through a full reconnect.
+    }
+
     fun forward(tun: ParcelFileDescriptor, request: VpnRequest): ForwardEnd {
         val descriptor = tun.fileDescriptor
         val poll = arrayOf(StructPollfd().apply {

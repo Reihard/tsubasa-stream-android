@@ -494,7 +494,7 @@ internal fun safeStartError(raw: String): String = when {
     "socks-listen" in raw -> "VPN 模式不支持 socks-listen，请从配置中移除。"
     "[apps]" in raw -> "此模式不支持桌面端的 [apps] 规则，请移除后重试。"
     "gateway.enabled" in raw -> "手机端不支持网关模式，请关闭 gateway.enabled。"
-    "transport =" in raw -> "请将 transport 设为 udp 或 tcp。"
+    "transport" in raw && ("invalid" in raw || "want udp" in raw) -> "请将 transport 设为 udp（或用 faketcp-auto 应对 UDP 受限网络）。"
     "tun-addr" in raw -> "请检查 tun-addr 隧道地址和 IPv6 设置。"
     "no such host" in raw -> "无法解析服务器地址，请检查主机名和网络。"
     "password" in raw -> "请检查配置中的连接密码。"

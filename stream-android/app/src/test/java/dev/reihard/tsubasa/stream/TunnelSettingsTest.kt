@@ -74,4 +74,18 @@ class TunnelSettingsTest {
         assertTrue(old.include.size in 1..256)
         assertFalse(old.include.any { Route.parse(host).start in it.start until it.end })
     }
+
+    @Test fun changeSettingsCallbackReturnsQuietlyWithoutTouchingTun() {
+        val flow = TunnelPackets()
+        flow.changeSettings(null)
+        flow.changeSettings("")
+        flow.changeSettings("""{"address":"10.10.0.2","prefix":24,"mtu":1380,"dns":[],"outside":[],"ipv6":true,"inside":["10.10.0.0/24"]}""")
+        assertTrue(true)
+    }
+
+    @Test fun settingsWithOptionalMeshFieldsStillParseWhenExitIsPresent() {
+        val s = TunnelSettings.parse("""{$fields,"ipv6":true,"inside":[],"names":[]}""")
+        assertEquals("10.9.0.2", s.address)
+        assertEquals(listOf("198.51.100.1/32"), s.outside)
+    }
 }

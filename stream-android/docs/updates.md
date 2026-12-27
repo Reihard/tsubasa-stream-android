@@ -4,11 +4,22 @@
 
 - Android 移植基线：`aiyou1124/yamabiko-android`
   `1073ee991c71ded6b790dd7a3aab9251f253a1c9`
-- Yamabiko 上游：`AFK-in-RL/yamabiko` `v310.34`
-  （`90e58af184911a80f76281f2c586c2ca544f3592`）
+- Yamabiko 上游：`AFK-in-RL/yamabiko` `v313.05`
+  （`ae31ce7755e535a6d773ce695a1a6fff30d68308`）
+- Tsubasa Go 模块：`github.com/AFK-in-RL/tsubasa v1.313.6-0.20261227080004-14fe23b6c97e`
+  （**不要改成 `v1.313.5`**：`v1.313.5` tag 早于官方 08:04 UTC 给 Release 补的 socket rmem 修复
+  `14fe23b`，上游 `yamabiko v313.05` 的 `go.mod` 本身即指向该伪版本）；上游 `go.mod` 要求 Go
+  `1.27.5`。313 与 310/312 属于同一 wire generation（“works with any 310 or 312 at the other end”），
+  客户端可先升、服务端后升。
 - 仓库内 vendored 核心：`app/libs/yamabiko.aar`（由上述上游以 gomobile 绑定，
-  arm64，版本 `v310.34`）；`app/libs/core-version.txt` 与
-  `app/libs/licenses/` 必须与它保持一致。
+  arm64，版本 `v313.05`）；2026-12-27 已从 `ae31ce7` 重建并入库：SHA-256
+  `f1652bb23e7ec5d3663e5942895e3264520c6f92b957debc40922b482051d142`，7,097,502 B，
+  `libgojni.so` `3b17ad4ad6dae6e2d482fd3fe25c5dd1b4636c2ac15cfecb8d66d54a45ba800a`。
+  `app/libs/core-version.txt`（`v313.05`）与 `app/libs/licenses/`（gomobile 解析到
+  x/crypto v0.61.0、x/net v0.65.0、x/sys v0.51.0，新增 x/mod、x/sync、x/tools）随重建一并刷新。
+- 313.05 mobile 绑定新增 `PacketFlow.ChangeSettings(settings string)`：本 App 在
+  `TunnelPackets.kt` 中实现为空操作（本 App 固定出口、分流由 App 侧 `RoutePolicy` 管理，不响应核心
+  mesh/切出口运行时改写）；`TunnelSettings` 新增的可选 `inside`/`names` 字段现有解析器天然兼容。
 
 继承自基线的 `.github/workflows/android.yml` 与自动发布脚本已从本目录删除/停用：
 GitHub 不执行子目录 workflow，本仓库的 CI 与发布由根目录 `.github/workflows/`

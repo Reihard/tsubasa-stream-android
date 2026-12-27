@@ -11,7 +11,7 @@
 #
 # Expected values are the frozen release contract:
 #   package   dev.reihard.tsubasa.stream (debug suffix .debug)
-#   version   100000 / 310.34-100000, minSdk 26, targetSdk 35, arm64-v8a only
+#   version   100000 / 313.05-100000, minSdk 26, targetSdk 35, arm64-v8a only
 #   release certificate SHA-256 (when signed) 03:BF:...:BD:02
 #   debug certificate SHA-256 (Android Debug) 4D:DF:...:AC:CE
 set -uo pipefail
@@ -32,7 +32,7 @@ if [[ -z "$VARIANT" ]]; then
 fi
 [[ "$VARIANT" == debug || "$VARIANT" == release ]] || { echo "variant must be debug or release" >&2; exit 64; }
 
-BUILD_TOOLS="${BUILD_TOOLS:-${ANDROID_HOME:-$HOME/tsubasa-tools/android}/build-tools/35.0.0}"
+BUILD_TOOLS="${BUILD_TOOLS:-${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/35.0.0}"
 if [[ ! -x "$BUILD_TOOLS/aapt2" ]]; then
     echo "aapt2 not found under BUILD_TOOLS=$BUILD_TOOLS" >&2
     exit 77
@@ -100,7 +100,7 @@ PKG_NAME_VERSION="$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" <<<"$P
 if [[ "$VARIANT" == debug ]]; then EXPECT_PKG="dev.reihard.tsubasa.stream.debug"; else EXPECT_PKG="dev.reihard.tsubasa.stream"; fi
 expect_eq "package name" "$PKG_NAME" "$EXPECT_PKG"
 expect_eq "versionCode" "$PKG_CODE" "100000"
-expect_eq "versionName" "$PKG_NAME_VERSION" "310.34-100000"
+expect_eq "versionName" "$PKG_NAME_VERSION" "313.05-100000"
 expect_contains "minSdk 26" "$BADGING" "minSdkVersion:'26'"
 expect_contains "targetSdk 35" "$BADGING" "targetSdkVersion:'35'"
 expect_eq "native-code is arm64-v8a only" "$(grep -m1 '^native-code:' "$TMP/badging.txt")" "native-code: 'arm64-v8a'"
@@ -177,9 +177,9 @@ AAR="$REPO/stream-android/app/libs/yamabiko.aar"
 AAR_SO_SHA="$(unzip -p "$AAR" jni/arm64-v8a/libgojni.so 2>/dev/null | sha256sum | awk '{print $1}')"
 AAR_SHA="$(sha256sum "$AAR" | awk '{print $1}')"
 echo "aar_sha256=$AAR_SHA"
-expect_eq "vendored AAR sha256 is the pinned one" "$AAR_SHA" "2e575277fd7c8db30a4e770186fcc8900b712281415e89fc24d9755c880dbc1e"
+expect_eq "vendored AAR sha256 is the pinned one" "$AAR_SHA" "f1652bb23e7ec5d3663e5942895e3264520c6f92b957debc40922b482051d142"
 expect_eq "APK libgojni.so equals vendored AAR jni lib" "$APK_SO_SHA" "$AAR_SO_SHA"
-expect_eq "APK libgojni.so sha256 is the pinned one" "$APK_SO_SHA" "662bf9a261b3964a8ff7bb892aa706c9f2338f8bb3a8243471ae9d424e75aca0"
+expect_eq "APK libgojni.so sha256 is the pinned one" "$APK_SO_SHA" "3b17ad4ad6dae6e2d482fd3fe25c5dd1b4636c2ac15cfecb8d66d54a45ba800a"
 
 # ---- license assets ---------------------------------------------------------------
 expect_contains "assets/LICENSE present" "$(cat "$TMP/entries.txt")" "assets/LICENSE"
