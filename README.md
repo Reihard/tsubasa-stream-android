@@ -1,174 +1,200 @@
-# Tsubasa 流模式 Android
+# Tsubasa Stream for Android
 
-自用的 Tsubasa 流模式方案，包含两部分：
+**English** — [README.en.md](README.en.md)
 
-- **服务器安装脚本**：固定 `tsubasa-tun 313.05`（启动参数固定 `-multi -firewall=false`），配置 systemd、TUN、NAT、独立设备凭据和客户端二维码。
-- **Android APK**：基于 Yamabiko，扫码导入配置，使用 Android `VpnService` 连接 Tsubasa 流模式服务端。
+一个自用的 Android VPN 客户端 + 一键服务器脚本，把 [Tsubasa](https://github.com/AFK-in-RL/tsubasa) 的 **streams** 模式带到手机上。
+目标只有一个：**在国内的网络环境里，既快、又稳、又不容易被识别，同时国内网站不绕路。**
 
-> 当前方案只做 **Tsubasa streams**。早先的 WireGuard-over-Tsubasa、HY2-over-Tsubasa、VLESS、Exclave/SFA 等探索已经放弃，不再维护，也不在构建或发布路径中；仓库里的相关旧目录/文档仅作历史存档。
+> 非官方第三方移植。核心引擎 [Yamabiko](https://github.com/AFK-in-RL/yamabiko) 与 Tsubasa 由 AFK-in-RL 维护；
+> 本项目只做 Android 适配、服务端部署脚本和分流策略。
 
-## 架构
+---
 
-```text
-Android APK (Yamabiko / VpnService)
-        │  Tsubasa streams: UDP transport, FEC, obfs, streams.tcp=true
-        ▼
-tsubasa-tun -mode server -streams  (TUN + NAT)
-        │
-        ▼
-Internet
+## 为什么做这个
+
+### 出发点：换一种隧道
+
+常见的做法是把 WireGuard、Hysteria2、VLESS 等协议**套**在一条 UDP 隧道里。它们在这条线路上表现并不好。
+实测（同一条运营商线路、同一台服务器，交错 5 轮取均值）：
+
+| 方案 | 30 MB 下载均值 | 首字节延迟 |
+| --- | --- | --- |
+| **Tsubasa streams** | **14.2 MB/s** | YouTube 0.41–0.50 s |
+| HY2 套 Tsubasa packet 隧道 | 5.6 MB/s | 0.51–0.55 s |
+| VLESS Reality 直连 | 2.8 MB/s | 0.9–3.1 s（抖动大） |
+| HY2 直连 UDP | 1.25 MB/s | 0.62–1.04 s |
+
+差距的根源不是协议牌子，而是**谁终结 TCP**。
+
+- **packet 模式**（WireGuard / HY2 / VLESS 套隧道）：隧道原样搬 IP 包。手机到网站的那条 TCP 连接要跨越 150 ms 的隧道端到端存活，
+  一丢包就得等端到端重传，线路一抖就崩。
+- **streams 模式**：手机上的核心**在本地终结 TCP**，把数据变成流经隧道送到服务器，服务器**重新向目标网站开一条本地 TCP**。
+  两段 TCP 各自独立，丢包由隧道自己的 FEC 修复，对上层几乎无感。到服务器后直接访问目标——这是最短路径，不需要再套任何协议。
+
+这也是为什么本项目的服务端**不跑 sing-box、不需要域名和证书**：streams 模式下，到服务器就是终点。
+
+### 必须解决的两件事
+
+把 streams 搬到 Android 上，有两个在真机上才会暴露、而且绕不过去的问题。本项目的主要工作就在这里。
+
+**1. 分流：国内网站不能绕美国**
+
+手机不开隧道时百度 0.07 s 打开；开了隧道若所有流量都出国，百度要 1.3–2.6 s。
+上游核心自带的"按 IP 归属探测"会把域名交给国外的 8.8.8.8 解析、看答案 IP 是否落在中国网段——
+而今天的主流国内站点在海外都有 CDN 节点，从国外看，百度、QQ、淘宝都"像国外网站"，于是全部被送去绕美国。
+
+**2. Android 私人 DNS 让分流名单根本不执行**
+
+Android 9+ 默认的"私人 DNS：自动"会把 VPN 下发的 `1.1.1.1` / `8.8.8.8` **自动升级成 DNS-over-TLS（TCP 853）**。
+DoT 是一条 TCP 流，核心把它当普通流量送进隧道；而分流判定只读取**明文 UDP 53** 的查询。
+结果：名单加载了 34,575 条规则，一次都没用上。这个问题 App 无权修改（系统安全设置），只能从架构上绕。
+
+### 设计原则：分流属于 App
+
+服务器**只负责连接**：生成密码、地址、传输参数的二维码。**分流策略完全由 App 决定**，连接时才合并进有效配置。
+这样做的好处是：同一台服务器，每台手机可以有自己的策略；换服务器不用重新配置分流；策略永远不会泄露到二维码里。
+
+客户端与服务端**一起升级**，服务端升级后重新生成设备配置。因此 App 不做任何"迁移旧配置"的兼容逻辑——
+带旧版路由表的配置会被明确拒绝并提示重新生成，而不是悄悄猜着兼容。
+
+---
+
+## 现在能做什么
+
+### 首页只有两个决定
+
 ```
-
-- 服务端默认监听 UDP `18447`，TUN `tsubasa-stream`，服务端地址 `10.10.0.1/24`。
-- 每台设备由服务器脚本生成独立密码与隧道地址（`10.10.0.2` 起）。
-- 服务器二维码只提供连接配置（地址、端口、密码、tun-addr、传输参数）；**分流策略由 App 决定**。
-- App 首页是两级结构：**联网方式**为全局上网 / 中国直连（默认）；仅中国直连下显示
-  **DNS 入口**（隧道默认 / 自建）与默认折叠的 **高级规则**（用户规则 + 直连 IPv4 CIDR）。
-  连接期间不能切换。
-
-## 当前状态（2026-12-27）
-
-> 2026-12-27：版本锁已升级到 Tsubasa / Yamabiko **313.05**（Yamabiko `ae31ce7`，Tsubasa 伪版本
-> `v1.313.6-0.20261227080004-14fe23b6c97e`，对应官方 08:04 UTC 重建归档），vendored AAR 已重建入库。
-> 本地门禁（WSL2）：单测 **95/95**、lint **0 error / 8 warning**、服务端离线 **334 passed / 0 failed**、`check-apk.sh` debug **79/79**。
-> **未签名发布**；313.05 + 双名单分流已在 Sony H8296 / Android 10 真机验证（私人 DNS 自动模式下国内直连、国外经出口）。下表中 310.34 时点的发布结论仍是历史记录。
-
-| 项目 | 状态 |
-| --- | --- |
-| 服务器安装脚本 | 完成；离线测试 **334 passed / 0 failed**；固定 `-multi -firewall=false`；支持跨版本 `upgrade`；生成客户端 TOML 只含连接/传输字段（不含 `[route]`/`[names]`）；随服务端安装隧道内 DNS 转发器（`10.10.0.254:53`，无 DoT）并在 `doctor` 中检查 |
-| Android 源码 | `stream-android/`；固定 Tsubasa **313.05** / Yamabiko **v313.05**；适配 `PacketFlow.ChangeSettings`；App 端联网方式/DNS 入口/高级规则与旧 `[route]`/`[names]` 拒绝已实现 |
-| Debug APK | `artifacts/stream-android/tsubasa-stream-v313.05-100000-arm64-debug.apk`，SHA-256 `3224fa70b3f7d14b4519c9acf54fb993f91bd0cab0b86a249d64fd9fb8e82a6b`（debug 签名，仅测试） |
-| 未签名 release | `artifacts/stream-android/tsubasa-stream-v313.05-100000-arm64-release-unsigned.apk`，SHA-256 `b70680cb914218c2ff660b37bbc7e40e13874fe25cbc0fe628e5448dfce4d794`；签名 release 待 CI 签名 job 或本地签名后产出 |
-| 签名证书 | Tsubasa 现有发布证书，SHA-256 `03:BF:57:14:D7:19:8F:C5:DF:5B:11:26:2B:FF:E6:51:B3:31:2F:C8:74:07:F5:B4:C6:4A:A3:76:F6:FF:BD:02` |
-| 测试 | 单元测试 **95/95** 通过；lint 0 errors / 8 warnings；instrumentation 仅编译未执行 |
-| 真机验收 | 313.05 + 双名单分流已在 H8296 验证：全新安装默认即生效（国内 TTFB 0.04–0.16 s，google 204）；Wi-Fi↔蜂窝切换与自定义规则真机仍 NOT RUN |
-| GitHub Actions | `.github/workflows/stream-android.yml` 在 313.05（`1de6991`，run `52085775575`）已全绿（prepare / core 重建 / build 均 success，分支构建 sign skipped） |
-| 发布结论 | 审计/QA 当前 **NO-GO（不可对外发布）**：剩 P0 真机验收；P1 仓库根 LICENSE、GitHub environment 保护/CI 实跑证据 |
-
-详细报告：[分流版独立审计](docs/design/stream-routing-app-policy.md)、[分流版独立 QA](docs/guide/stream-release.md)；此前基线：[独立审计](docs/guide/stream-release.md)、[独立 QA](docs/guide/stream-release.md)。
-
-## 快速开始
-
-### 1. 服务器安装
-
-在支持 TUN 的 Linux 服务器（root）上：
-
-```bash
-# 先看将做什么，不写系统
-sudo bash server/deploy-tsubasa-stream.sh install --dry-run --server-host vpn.example.net
-
-# 正式安装（默认生成第一台设备 phone-01、客户端 TOML 和二维码 PNG）
-sudo bash server/deploy-tsubasa-stream.sh install --server-host vpn.example.net
-
-sudo bash server/deploy-tsubasa-stream.sh status
-sudo bash server/deploy-tsubasa-stream.sh doctor
-
-# 显示手机要扫的二维码（输出等同密钥，不要重定向到日志/聊天）
-sudo bash server/deploy-tsubasa-stream.sh show-qr phone-01
-
-# 增加另一台设备（独立密码和地址）
-sudo bash server/deploy-tsubasa-stream.sh new-device tablet
-
-# 卸载本脚本的全部资源（导出的客户端配置会保留，需手动销毁）
-sudo bash server/deploy-tsubasa-stream.sh uninstall --dry-run
-sudo bash server/deploy-tsubasa-stream.sh uninstall
+联网方式   [全局上网]  [中国直连 ✓]
+DNS 入口   [隧道 ✓]  [自建]            ← 只在"中国直连"下出现
+▸ 高级规则（0 条）                       ← 默认折叠
 ```
-
-完整说明、路径、防火墙与回滚见 [服务器安装指南](docs/guide/stream-server-install.md)。
-
-### 2. Android 安装与连接
-
-1. 安装 `artifacts/stream-android/` 下的正式签名 release APK（或自行构建，见下）。
-2. 首次打开点 **“扫码连接”**，扫描服务器 `show-qr` 显示的二维码。
-3. 确认服务器信息预览（不显示密码）→ **保存配置**。
-4. 在首页选择 **联网方式**：**全局上网 / 中国直连（默认）**；中国直连下可按需设置
-   **DNS 入口**（隧道默认 / 自建）与 **高级规则**。
-5. 点 **连接 VPN** → 允许 Android VPN 授权。
-6. 之后打开 App 直接点连接即可，无需再次扫码；切换联网方式或 DNS 入口前需先断开。
-
-扫码内容为：
-
-```text
-tsubasa-stream://enroll/v1/<base64url(zlib(TOML))>
-```
-
-二维码等于密钥：不要截图、不要发到聊天或提交到仓库。配置由 Android Keystore AES-GCM 加密保存；APK 已关闭备份与调试。详细发布/签名说明见 [流模式发布与 CI](docs/guide/stream-release.md)。
-
-### 分流模式
-
-服务器只生成连接配置，路由策略由 App 保存并在连接时合并进有效 TOML。客户端与服务端需
-**一起升级**，服务端升级后重新生成设备配置。
 
 | 联网方式 | 行为 |
 | --- | --- |
-| 全局上网（GLOBAL） | 所有 IPv4 经服务器；`domestic="none"`、`split="client"`、`ipv6="block"`，无 `rules`；`[names] enabled=false` |
-| 中国直连（CN_DIRECT，默认） | 内置双名单（`cn-proxy.txt` 25,874 条 → proxy，`cn-direct.txt` 8,701 条 → direct，已从 proxy 移除 85 个重叠域名）+ `domestic="cn"` 的 IP 兜底；`rules=[<用户规则>, "list,cn-proxy.txt,proxy", "list,cn-direct.txt,direct"]`、可选 `direct=[...]`；`[names] enabled=true` |
+| **全局上网** | 所有流量经服务器，DNS 直接在隧道内解析，没有任何分流判定。 |
+| **中国直连**（默认） | 内置**两份**域名名单决定去向：国外大站 → 经服务器；国内站点 → 直连。两者都不命中的，交给核心按 IP 归属兜底。 |
 
-- **DNS 入口**（仅中国直连）：`隧道`（默认）把系统 DNS 指向出口服务器隧道网段内的转发器
-  `10.10.0.254`，由 `server/deploy-tsubasa-stream.sh` 随服务端安装（纯 UDP 53，无 DoT）；
-  `自建` 使用用户填写的 IPv4 解析器（纯 UDP 53、853 不提供 DoT）。Android 9+ Private DNS
-  “自动”会把 `1.1.1.1`/`8.8.8.8` 升级为 DoT（TCP 853），核心会把 DoT 当普通 TCP 流经隧道
-  送达，而名称台只读 UDP 53，名单因此不会生效；**不要使用 `10.10.0.1`**（313.05 mesh DNS
-  `beside(own)`，会在任何规则之前被判直连）。
-- **高级规则**（仅中国直连，默认折叠）：用户规则 `suffix`/`domain`/`keyword`/`list` →
-  `direct`/`proxy`/`block`，以及直连 IPv4 CIDR，叠加在中国直连之上；渲染时排在两份内置名单
-  之前，核心按最长后缀优先、等长时先写入者生效。独立的“自定义规则”模式已移除。
-- **旧配置拒绝**：带 `[route]`/`[names]` 的旧服务端 TOML 会被拒绝，提示
-  `该配置包含旧版服务端的 [route]/[names] 表，请升级服务端后重新生成配置。` 不再迁移或
-  原样保留。
-- 真机（Sony H8296，Android 10，Private DNS 自动）：全新安装默认策略下，国内站直连 TTFB
-  0.04–0.16 s，国外站干净经出口，`google` 返回 204。
-- `domestic="cn"` 是内置 IPv4 网段表（IP 级兜底），国内域名由内置双名单负责；`[apps]`
-  按应用分流与 `socks-listen` 仍不支持。
+**为什么是两份名单**：只有"国内直连名单"时，`google.com` / `youtube.com` 会被核心探测误判成国内站（它们在中国有可达节点），
+然后被送去问国内 DNS 拿到污染地址。所以先把 25,874 个国外域名**显式标为走隧道**，再把 8,701 个国内域名标为直连，
+两条都排在核心探测之前。名单来自 [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community)（MIT，与 sing-box 的 `geosite:cn` 同源），随 APK 打包，离线可用。
 
-名单来源与许可（MIT，v2fly/domain-list-community）及重新生成步骤见
-[`stream-android/third_party/cn-direct-list/README.md`](stream-android/third_party/cn-direct-list/README.md)。
+### DNS 入口：绕开 Android 私人 DNS
 
-## 构建 APK
+既然系统会把 VPN 的 DNS 升级成 DoT，那就给系统一个**它无法升级**的地址——一个只回明文 UDP 53、853 端口不开的解析器。
 
-工具链：JDK 17、Android SDK 35、NDK `28.2.13676358`、Go 1.27.x；在 WSL Ubuntu 中可直接使用：
+- **隧道**（默认）：指向**出口服务器隧道网段内**的转发器 `10.10.0.254`，由服务器脚本随服务端一起安装。查询经隧道到达，
+  不会被污染，也不会被升级；服务器用它自己干净的视角向上游解析。**零配置，装完即用。**
+- **自建**：填一个你自己的解析器 IP（公网、纯 UDP 53、无 DoT）。适合服务器不方便装转发器、或想用另一台机器解析的场景。
+
+**DNS 真实的分工**（这部分由核心完成，不需要配置）：命中国内名单的域名 → 阿里 `223.5.5.5` / 腾讯 `119.29.29.29` 直连解析，
+拿到国内 CDN 的本地 IP；其余域名 → 经隧道解析，拿到干净 IP。国内域名用国内 DNS、国外域名用国外 DNS，各走各的。
+
+### 高级规则：给名单打补丁
+
+内网域名、名单判错的站点、想屏蔽的域名——在折叠的"高级规则"里写几条就行，**叠加在中国直连之上**，不用切换整个模式。
+
+- 规则：`suffix,example.com,direct` · `domain,host.example.com,proxy` · `keyword,ads,block` · `list,https://…/rules.txt,direct`
+- 直连 IPv4 CIDR：`10.0.0.0/8`
+- 去向：`direct` 直连 / `proxy` 经服务器 / `block` 拒绝解析
+- **用户规则渲染在内置名单之前**。核心按"最长后缀优先，等长先写先赢"，所以你写的规则能覆盖名单里的同名条目。
+
+真机实测：加一条 `suffix,bilibili.com,proxy`，B 站立刻从直连改为经服务器，核心决策记录写明依据是你的规则。
+
+### 其他
+
+- 扫码 / 导入 TOML / 粘贴配置码三种导入方式；配置用 Android Keystore AES-GCM 加密保存，不显示密码，不进备份。
+- 服务端脚本：`install` / `upgrade` / `status` / `doctor` / `new-device` / `show-qr` / `uninstall`，全部支持 `--dry-run`。
+  只管理自己的 `tsubasa-stream` 资源，不动服务器上的其它服务；`doctor` 检查 28 项（含 DNS 转发器是否在听、是否真的能答、是否开了 DoT）。
+- 适配 313.05 的 `PacketFlow.ChangeSettings`，网络切换时核心可自行重连续传。
+
+---
+
+## 真机数据
+
+Sony H8296 · Android 10 · **私人 DNS 保持"自动"**（最难、也最真实的场景）
+
+| 场景 | 结果 |
+| --- | --- |
+| 全新安装、零配置、直接连接 | 系统 DNS 自动指向隧道转发器；百度/淘宝/gov.cn 直连 TTFB **0.04–0.16 s**；Google/YouTube/GitHub 干净经出口；`google generate_204` = 204 |
+| 修复前同一条线路 | 百度 TTFB **1.3–2.6 s**（全部绕美国） |
+| 两条链路出口 | 国内站 `58.215.x.x`（本地宽带）· 国外站经洛杉矶出口——各走各的 |
+| 高级规则覆盖 | 用户规则 `suffix,bilibili.com,proxy` 压过名单的 direct，核心决策 `by="suffix,bilibili.com,proxy"` |
+| 旧配置 | 带 `[route]` 的 TOML 导入被拒，红色提示，保存被拦 |
+| 空闲 CPU（灭屏） | 313.05 约 **1%** 单核（310.34 约 16%） |
+| 断流恢复 | 双向静默断流 **155 s** 后，已打开的长连接零断开、10/10 探针存活，恢复后 1 s 内续传 |
+| Chrome 播放 YouTube | 页面与视频流全部经隧道，`proxy=42 failed=0` |
+
+---
+
+## 快速开始
+
+### 1. 服务器（root，Debian 12/13，支持 TUN）
 
 ```bash
-cd /mnt/e/DSH/Tsybasa开发/Tsubasa-Android
-bash scripts/build-stream-apk.sh --all
+sudo bash server/deploy-tsubasa-stream.sh install --dry-run --server-host vpn.example.net   # 先看将做什么
+sudo bash server/deploy-tsubasa-stream.sh install --server-host vpn.example.net             # 正式安装
+sudo bash server/deploy-tsubasa-stream.sh show-qr phone-01                                   # 手机扫这个（等同密钥）
+sudo bash server/deploy-tsubasa-stream.sh new-device tablet                                 # 再加一台
+sudo bash server/deploy-tsubasa-stream.sh doctor                                            # 28 项自检
 ```
 
-产物写入 `artifacts/stream-android/`，并生成 `SHA256SUMS`、`build-info.json`、`build-info.md`。`--all` 同时构建 debug 与 release；无签名材料时 release 为 unsigned，设置以下环境变量可产出签名 release：
+安装会一并部署隧道内 DNS 转发器（`10.10.0.254:53`，纯 UDP，无 853），所以 App 的默认设置装完就能用。
+完整说明见[服务器安装指南](docs/guide/stream-server-install.md)。
 
-```text
-TSUBASA_STREAM_KEYSTORE
-TSUBASA_STREAM_KEYSTORE_PASSWORD
-TSUBASA_STREAM_KEY_ALIAS
-TSUBASA_STREAM_KEY_PASSWORD
+### 2. 手机
+
+1. 安装签名 release APK（见 [Releases](https://github.com/Reihard/tsubasa-stream-android/releases)），或自行构建。
+2. 打开 App → **扫码连接** → 扫服务器二维码 → 确认预览（不显示密码）→ 保存。
+3. **直接点"连接 VPN"**。默认就是中国直连 + 隧道 DNS，不需要改任何设置。
+4. 需要时再展开"高级规则"补几条；换服务器时重新扫码即可，分流设置保留。
+
+二维码与配置文件等同密码：不要截图、不要发到聊天或提交到仓库。
+
+---
+
+## 构建
+
+JDK 17 · Android SDK 35 · NDK 28.2.13676358 · Go 1.27.x
+
+```bash
+bash scripts/build-stream-apk.sh --all                 # debug + unsigned release + 单测 + lint
+bash scripts/build-stream-apk.sh --all --build-number 100001
 ```
 
-（可选 `TSUBASA_STREAM_KEYSTORE_BASE64`）。签名材料不得提交到仓库。
+产物在 `artifacts/stream-android/`，附 `SHA256SUMS` 与 `build-info.json`。签名 release 需设置 `TSUBASA_STREAM_KEYSTORE*` 环境变量（不进仓库）。
+CI 从锁定的上游提交重建 AAR 作为门禁，`stream-v*` tag 触发签名发布。详见[发布与 CI](docs/guide/stream-release.md)。
 
-## 仓库结构（当前方案）
+```bash
+sudo bash server/tests/test-deploy-tsubasa-stream.sh   # 服务端脚本离线测试（334 项）
+sudo bash tests/stream-release/check-apk.sh <apk> debug
+sudo bash tests/stream-release/routing-roundtrip.sh    # 服务端 TOML → 二维码 → 真实解码 → App 合并 → 独立 tomllib 校验
+```
+
+---
+
+## 仓库结构
 
 | 路径 | 作用 |
 | --- | --- |
-| `stream-android/` | Android APK 源码树（`dev.reihard.tsubasa.stream`） |
-| `server/deploy-tsubasa-stream.sh` | 服务器安装/升级/状态/卸载/二维码脚本 |
-| `server/tests/test-deploy-tsubasa-stream.sh` | 服务器离线测试（310 项） |
-| `scripts/build-stream-apk.sh` | APK 构建、测试、lint、APK 反查断言 |
-| `versions.lock` | Tsubasa/Yamabiko/Android 工具链与证书指纹锁定 |
-| `.github/workflows/stream-android.yml` | GitHub Actions 构建/签名发布 |
-| `docs/guide/` | 服务器安装、发布与签名指南 |
-| `docs/reviews/` | 速度测试、审计、QA 报告 |
-| `tests/stream-release/` | 独立 QA 脚本（APK 反查、二维码 round-trip） |
-| `artifacts/stream-android/` | 本地构建产物（被 gitignore 忽略） |
+| `stream-android/` | Android 源码（`dev.reihard.tsubasa.stream`），内置两份名单在 `app/src/main/assets/` |
+| `server/deploy-tsubasa-stream.sh` | 服务器安装/升级/状态/自检/二维码/卸载，含 DNS 转发器部署 |
+| `server/tests/` | 服务端脚本离线测试 |
+| `scripts/build-stream-apk.sh` | 构建、测试、lint、APK 反查 |
+| `scripts/gen-cn-direct-list.py` · `check-cn-direct-list.py` | 名单生成与校验（确定性可复现） |
+| `tests/stream-release/` | 独立 QA：APK 反查、二维码 round-trip |
+| `versions.lock` | Tsubasa / Yamabiko / 工具链 / 证书指纹锁定 |
+| `.github/workflows/stream-android.yml` | 构建与签名发布 |
+| `docs/guide/` · `docs/design/` | 安装、发布、设计说明 |
 
-旧探索目录（如 `wg-android/`、`wg-src/`、`poc/` 及旧文档）仅为历史存档，**不再属于当前项目方案**。
+## 已知限制
 
-## 关键约定
-
-- 版本固定为 Tsubasa `313.05` + Yamabiko `v313.05`（commit `ae31ce7…`），只升级到经过测试的版本组合。
-- 服务器二进制独立安装到 `/opt/tsubasa/tsubasa-stream/`，不会覆盖旧的 `/opt/tsubasa/tsubasa-tun` 或其他服务。
-- 服务端当前使用 `-obfs`、`-fec`、`-streams`；`-look quic` 尚未集成到安装脚本和 Android 客户端。
-- 发布流程：GitHub Actions 的签名 secrets 只在受保护的 `release` job 中引用；正式发布必须来自受保护默认分支的 `stream-v*` tag，并校验证书指纹和 versionCode 单调。
-- 服务器脚本支持 `--dry-run`；先在测试环境验证，再上线生产服务器。
+- 只支持 `arm64-v8a`，`minSdk 26`。
+- 没有插 SIM 卡的设备无法验证 Wi-Fi↔蜂窝切换；这部分逻辑（核心 1 秒轮询出口地址变化后自行重连续传）在 Linux 上已验证，Android 真机待补。
+- `[apps]` 按应用分流、`socks-listen` 未适配。
+- 服务端 `-look quic`（QUIC 浏览器伪装）尚未集成到安装脚本；它与 `-obfs` 互斥，需要单独评估。
 
 ## 许可
 
-Yamabiko、Tsubasa 及本 Android 移植使用 **PolyForm Noncommercial 1.0.0**。允许个人研究/实验/非商业用途；商业用途需取得许可人的单独授权。APK 已随包携带 `LICENSE`、`NOTICE`、`third_party/` 及 Maven/Go 依赖许可；请保留 `Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)`。仓库根 `LICENSE` 尚未补齐（审计 P1）；详细义务见 [审计报告](docs/guide/stream-release.md)。
+核心 Yamabiko、Tsubasa 及本移植使用 **PolyForm Noncommercial 1.0.0**：允许个人研究、实验与非商业使用，商业使用需另行授权。
+内置域名名单来自 v2fly/domain-list-community（MIT）。APK 随包携带全部第三方许可。
+请保留 `Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)`。

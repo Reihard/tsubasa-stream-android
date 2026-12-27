@@ -12,7 +12,7 @@ Tsubasa 流模式的 Android MVP 客户端。基于固定版本的
 > 已从 `ae31ce7` 重建并入库（SHA-256 `f1652bb23e7ec5d3663e5942895e3264520c6f92b957debc40922b482051d142`，
 > `libgojni.so` `3b17ad4ad6dae6e2d482fd3fe25c5dd1b4636c2ac15cfecb8d66d54a45ba800a`），
 > 适配了 313.05 新增的 `PacketFlow.ChangeSettings` 回调（App 侧忽略运行时策略改写，退出只走完整重连）。
-> 本地单测 95/95、lint 0E/12W、`check-apk.sh` 79/79 通过；未签名发布。真机（Sony H8296，
+> 本地单测 81/81、lint 0E/8W、`check-apk.sh` 79/79 + 75/75 通过。真机（Sony H8296，
 > Android 10，Private DNS 自动）已验证全新安装默认策略即生效（见“分流策略”）。
 
 | 项目 | 值 |

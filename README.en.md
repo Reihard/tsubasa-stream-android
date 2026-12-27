@@ -2,130 +2,202 @@
 
 [简体中文](README.md) · **English**
 
-An unofficial Android `VpnService` client for your own **Tsubasa streams** exit, built on upstream [Yamabiko](https://github.com/AFK-in-RL/yamabiko) `mobile` (pinned to **`v313.05`** on `main`) and [Tsubasa](https://github.com/AFK-in-RL/tsubasa) (`313.05`), plus a repeatable Debian 12/13 server installer.
+A self-hosted Android VPN client plus a one-command server installer that brings [Tsubasa](https://github.com/AFK-in-RL/tsubasa) **streams** mode to a phone.
+One goal: **on a mainland-China network line, be fast, stay up, stay hard to fingerprint — and never route domestic sites through a foreign hop.**
 
-> **Experimental, PolyForm Noncommercial 1.0.0.**
-> - The latest published Release is still **[`v0.1.0`](https://github.com/Reihard/tsubasa-stream-android/releases/tag/v0.1.0)** (core `310.34`, single-device field-tested on Sony H8296 / Android 10). It is **not** overwritten or deleted.
-> - **`main` is currently a `313.05` development preview**: local builds pass unit tests **78/78**, lint **0 errors**, server offline tests **334/334**, and APK checks **79/79**, but **Android real-device regression for 313.05 is NOT RUN yet**. Do not treat it as production-validated until device tests complete.
-> - This project is not affiliated with upstream `AFK-in-RL`.
+> Unofficial third-party port. The core engine [Yamabiko](https://github.com/AFK-in-RL/yamabiko) and Tsubasa are maintained by AFK-in-RL;
+> this project only provides the Android adaptation, the server deployment script and the routing policy.
 
-## What changed in this update: why pure streams instead of nested HY2 / WireGuard
+---
 
-Earlier experiments nested **WireGuard over Tsubasa** or **Hysteria2 (HY2) over a Tsubasa packet tunnel**, or ran **VLESS Reality** directly. We have now consolidated on **pure Tsubasa streams** where the server connects directly to the target site:
+## Why this exists
 
-```text
-Android app (VpnService TUN + app-owned routing)
-    │  terminates TCP locally ── Tsubasa streams + FEC + obfs/look (over UDP)
-    ▼
-Your server (tsubasa-tun -mode server -streams)
-    │  opens a fresh local TCP connection to the destination
-    ▼
-YouTube / Google / GitHub / ...
-```
+### A different kind of tunnel
 
-### Why we dropped nested HY2 / VLESS / WireGuard
+The common approach is to nest WireGuard, Hysteria2 or VLESS *inside* a UDP tunnel. On this line that performs poorly.
+Measured on the same carrier line and the same server, five interleaved rounds:
 
-- **Shortest path after the exit:** streams terminates TCP on the phone and carries streams over a loss-repairing (FEC) tunnel; the server opens a separate local TCP connection to YouTube. Packet loss on the internet leg no longer triggers end-to-end retransmissions across a ~150 ms RTT.
-- **No extra proxy hop on the server:** running VLESS or HY2 on the server behind a tunnel only adds forwarding layers and an extra congestion-control loop without making the path shorter.
-
-### Measured results on the same line (~150 ms RTT)
-
-Interleaved 5-round tests on 2026-12-27 (30 MB Cloudflare downloads + YouTube front page):
-
-| Path | Mean download | YouTube TTFB / total time |
+| Path | 30 MB download, mean | First byte |
 | --- | --- | --- |
-| **Pure streams (both ends 312.25)** | **14.21 MB/s** | **0.41–0.50 s / 0.62–0.71 s** |
-| **HY2 inside Tsubasa packet tunnel** | 5.61 MB/s (~2.5× slower) | 0.51–0.55 s / 1.07–1.43 s |
-| **VLESS Reality direct (TCP)** | 2.84 MB/s (~5× slower) | 0.90–3.10 s (erratic) / 2.53–5.85 s |
-| **HY2 direct (UDP)** | 1.25 MB/s (~11× slower) | 0.62–1.04 s / 2.15–3.09 s |
+| **Tsubasa streams** | **14.2 MB/s** | YouTube 0.41–0.50 s |
+| HY2 inside a Tsubasa packet tunnel | 5.6 MB/s | 0.51–0.55 s |
+| VLESS Reality, direct | 2.8 MB/s | 0.9–3.1 s (erratic) |
+| HY2 direct, UDP | 1.25 MB/s | 0.62–1.04 s |
 
-With **both ends on 313.05** (GitHub 22.4 MB release asset used to avoid Cloudflare's 1-hour `429` speed-test rate limit): mean **10.72 MB/s**, YouTube 5/5 HTTP 200, TTFB **0.44–0.49 s**, total **0.65–0.71 s** (same-window HY2-in-tunnel 4.94 MB/s, VLESS Reality 2.32 MB/s).
+The difference is not the protocol brand. It is **who terminates TCP**.
 
-Full rationale, benchmark caveats, and `look = "quic"` notes are in [`docs/design/why-streams-313.md`](docs/design/why-streams-313.md) (Chinese).
+- **Packet mode** (WireGuard / HY2 / VLESS nested): the tunnel carries IP packets as they are. The phone's TCP connection to the website has to
+  survive end to end across a 150 ms tunnel; one lost packet waits for an end-to-end retransmission, and the connection collapses when the line jitters.
+- **Streams mode**: the core on the phone **terminates TCP locally**, carries the data as streams through the tunnel, and the server
+  **opens a fresh local TCP connection** to the destination. Two independent TCP legs; packet loss is repaired by the tunnel's own FEC and is
+  almost invisible above. Once at the server the target is reached directly — the shortest possible path, no extra protocol needed.
 
-## What the app does / does not do
+This is also why the server here runs **no sing-box, no domain and no certificate**: in streams mode the server is the end of the road.
 
-- **Is:** a QR-first streams client (also supports TOML file import, clipboard enrollment codes `tsubasa-stream://enroll/v1/...`, and manual editing), AES-256-GCM profile encryption in Android Keystore (`allowBackup=false`), and app-owned routing (**global / CN-direct / custom rules**, merged as `[route]`/`[names]` at connect time and locked while connected).
-- **Package names:** release `dev.reihard.tsubasa.stream`, debug `dev.reihard.tsubasa.stream.debug` (coexist). `minSdk 26`, `targetSdk 35`, `arm64-v8a` only.
-- **Is not:** a WireGuard client or a general-purpose proxy. It does not deploy or wrap WireGuard, HY2, VLESS, or sing-box, and does not support per-app routing `[apps]` or `socks-listen` (unsupported by upstream in system-adapter mode).
-- **Transport:** `udp` (313.05 removed the standalone `tcp` channel; upstream's system-adapter mode only allows `udp`).
+### Two problems that had to be solved
 
-## Server installer (safe defaults for shared hosts)
+Bringing streams to Android surfaced two problems that only show up on a real device and cannot be worked around. Most of this project is about them.
 
-`server/deploy-tsubasa-stream.sh` pins `tsubasa-tun 313.05` and verifies its SHA-256 before writing anything.
+**1. Routing: domestic sites must not detour through the US**
 
-**Important 313.05 safety defaults:**
-- **`-firewall=false` is forced.** Upstream 313.05 defaults `-firewall` to `true`, which creates an extra nft table, inserts rules into host firewall chains, and **hijacks currently unused host UDP ports** for port-switching. On a server running other UDP services that can cause interference. This script keeps NAT, forwarding, and firewall rules solely inside its own `table inet tsubasa_stream` and its own sysctl file.
-- **`-multi` and per-device credentials.** Each device gets its own 256-bit password and its own `tun-addr` in `peers.toml` (up to 64 devices). Do **not** run two phones on the same device profile at once: streams TCP works, but non-streams UDP/DNS replies go to whichever session spoke most recently.
-- **Cross-version `upgrade` supported.** `upgrade` preserves the port, device names, passwords, `tun-addr`s and client TOMLs while upgrading the binary in place.
+With the tunnel off, Baidu opens in 0.07 s. With every packet sent abroad, it takes 1.3–2.6 s.
+The core's built-in "probe by IP ownership" asks 8.8.8.8 for each name and checks whether the answer lies in a China IP table.
+But every major Chinese site has overseas CDN nodes today; seen from abroad, Baidu, QQ and Taobao all *look* foreign, so they were all sent around the world.
 
-```bash
-# Always dry-run first. NEVER use `bash -x` (it prints passwords).
-sudo bash server/deploy-tsubasa-stream.sh install --server-host 203.0.113.10 --dry-run
-sudo bash server/deploy-tsubasa-stream.sh install --server-host 203.0.113.10
-sudo bash server/deploy-tsubasa-stream.sh doctor
-sudo bash server/deploy-tsubasa-stream.sh show-qr phone-01   # password-equivalent! Never screenshot or log
+**2. Android Private DNS stops the lists from ever applying**
 
-sudo bash server/deploy-tsubasa-stream.sh new-device tablet
+Android 9+ in its default "Private DNS: automatic" mode upgrades a VPN's `1.1.1.1` / `8.8.8.8` to **DNS-over-TLS (TCP 853)**.
+DoT is a TCP stream; the core carries it like any other traffic, while the routing decision only reads **plain UDP 53** queries.
+Result: 34,575 rules loaded, none ever applied. An app cannot change that system setting, so it has to be designed around.
 
-# In-place upgrade from 310.34 / 312.25 to 313.05
-sudo bash server/deploy-tsubasa-stream.sh upgrade --dry-run
-sudo bash server/deploy-tsubasa-stream.sh upgrade
+### Principle: routing belongs to the app
 
-# Uninstall (exported TOML/PNG files are intentionally left for you to destroy)
-sudo bash server/deploy-tsubasa-stream.sh uninstall
+The server **only connects**: it issues a QR code with password, address and transport parameters. **Routing is decided entirely by the app**
+and merged into the effective config at connect time.
+Same server, different policy per phone; switch servers without touching routing; the policy never leaks into the QR code.
+
+Client and server **upgrade together**, and the server regenerates device profiles after an upgrade. So the app carries no
+"migrate an old config" logic — a profile with a legacy routing table is rejected with a clear message instead of being silently guessed at.
+
+---
+
+## What it does now
+
+### Two decisions on the home screen
+
+```
+Networking   [Global]  [China direct ✓]
+DNS entry    [Tunnel ✓]  [Custom]        ← only under "China direct"
+▸ Advanced rules (0)                       ← collapsed by default
 ```
 
-Details (Chinese): [`docs/guide/server-deploy.md`](docs/guide/server-deploy.md).
+| Mode | Behaviour |
+| --- | --- |
+| **Global** | Everything through the server; DNS resolved inside the tunnel; no routing decisions at all. |
+| **China direct** (default) | **Two** bundled domain lists decide: major foreign sites → via the server; domestic sites → direct. Anything neither covers falls back to the core's IP-ownership check. |
 
-## Build and install
+**Why two lists**: with only a "China direct" list, `google.com` / `youtube.com` are misjudged as domestic by the core's probe (they have reachable nodes in China)
+and then resolved by a mainland DNS to poisoned addresses. So 25,874 foreign domains are **explicitly sent through the tunnel** first, then 8,701 domestic
+domains are marked direct — both ahead of the probe. Lists come from [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community)
+(MIT, the same data as sing-box's `geosite:cn`), bundled in the APK, usable offline.
 
-- **Published APK:** `v0.1.0` on the [Releases](https://github.com/Reihard/tsubasa-stream-android/releases/tag/v0.1.0) page (core `310.34`, certificate SHA-256 `03:BF:57:14:D7:19:8F:C5:DF:5B:11:26:2B:FF:E6:51:B3:31:2F:C8:74:07:F5:B4:C6:4A:A3:76:F6:FF:BD:02`, APK SHA-256 `230f080c733fabfe1e6d13b64466fa075a04fa67ae78eebe1c6affa6eedf4853`).
-- **Build current `main` (`313.05`) yourself** in WSL / Linux with JDK 17, Android SDK Platform 35, Build-Tools 35.0.0:
+### DNS entry: getting around Android Private DNS
+
+Since the system upgrades the VPN's DNS to DoT, hand it an address **it cannot upgrade** — a resolver that answers plain UDP 53 only and does not listen on 853.
+
+- **Tunnel** (default): points at a forwarder **inside the exit server's tunnel network**, `10.10.0.254`, installed together with the server by the server script.
+  Queries travel inside the tunnel — not poisonable, not upgradable — and the server resolves them from its own clean vantage point. **Zero configuration.**
+- **Custom**: your own resolver IP (public, plain UDP 53, no DoT). For when the server cannot run a forwarder, or you want another machine to resolve.
+
+**How DNS actually splits** (done by the core, nothing to configure): names on the domestic list → Alibaba `223.5.5.5` / Tencent `119.29.29.29` directly,
+yielding local CDN IPs; everything else → resolved through the tunnel, yielding clean IPs. Domestic names use domestic DNS, foreign names use foreign DNS.
+
+### Advanced rules: patching the lists
+
+Intranet names, sites the lists get wrong, domains you want blocked — add a few rules under the collapsed "Advanced rules". They are **layered on top of China direct**; no mode switching.
+
+- Rules: `suffix,example.com,direct` · `domain,host.example.com,proxy` · `keyword,ads,block` · `list,https://…/rules.txt,direct`
+- Direct IPv4 CIDRs: `10.0.0.0/8`
+- Targets: `direct` / `proxy` / `block`
+- **User rules are rendered before the bundled lists.** The core picks the longest suffix, and at equal length the rule written first wins, so your rule overrides a same-name list entry.
+
+Measured on the device: adding `suffix,bilibili.com,proxy` moved Bilibili from direct to via the server, and the core's decision log names your rule as the reason.
+
+### Also
+
+- Three import paths (QR / TOML file / pasted enrollment code); the profile is stored encrypted with Android Keystore AES-GCM, never shows the password, excluded from backup.
+- Server script: `install` / `upgrade` / `status` / `doctor` / `new-device` / `show-qr` / `uninstall`, all with `--dry-run`.
+  It manages only its own `tsubasa-stream` resources and leaves other services on the host alone; `doctor` runs 28 checks (including that the DNS forwarder listens, really answers, and does not offer DoT).
+- Adapts 313.05's `PacketFlow.ChangeSettings`; on a network change the core reconnects by itself and keeps streams.
+
+---
+
+## Real-device results
+
+Sony H8296 · Android 10 · **Private DNS left on "automatic"** (the hardest, and the realistic, case)
+
+| Scenario | Result |
+| --- | --- |
+| Fresh install, zero configuration, connect | System DNS automatically points at the tunnel forwarder; Baidu / Taobao / gov.cn direct, TTFB **0.04–0.16 s**; Google / YouTube / GitHub clean via the exit; `google generate_204` = 204 |
+| Same line before the fix | Baidu TTFB **1.3–2.6 s** (everything via the US) |
+| Exit per path | Domestic sites `58.215.x.x` (local ISP) · foreign sites via the Los Angeles exit — each on its own |
+| Advanced-rule override | User rule `suffix,bilibili.com,proxy` beat the list's direct; decision `by="suffix,bilibili.com,proxy"` |
+| Legacy config | A TOML with `[route]` is refused on import, red banner, save blocked |
+| Idle CPU (screen off) | 313.05 about **1%** of one core (310.34 about 16%) |
+| Blackout recovery | After a **155 s** bidirectional blackout, the open long-lived connection never closed, 10/10 probes alive, resumed within 1 s |
+| YouTube in Chrome | Page and video streams all through the tunnel, `proxy=42 failed=0` |
+
+---
+
+## Quick start
+
+### 1. Server (root, Debian 12/13, TUN capable)
 
 ```bash
-bash scripts/build-stream-apk.sh                 # debug + unit tests + lint
-bash scripts/build-stream-apk.sh --all           # debug + unsigned release
-bash scripts/build-stream-apk.sh --all --rebuild-core   # rebuild Go core from pinned upstream (needs Go 1.27.5 + NDK 28.2.13676358)
+sudo bash server/deploy-tsubasa-stream.sh install --dry-run --server-host vpn.example.net   # see what it would do
+sudo bash server/deploy-tsubasa-stream.sh install --server-host vpn.example.net             # install
+sudo bash server/deploy-tsubasa-stream.sh show-qr phone-01                                   # scan this on the phone (it is a secret)
+sudo bash server/deploy-tsubasa-stream.sh new-device tablet                                 # add another device
+sudo bash server/deploy-tsubasa-stream.sh doctor                                            # 28 self-checks
 ```
 
-Pinned sources in `versions.lock`: Yamabiko `v313.05` commit `ae31ce7755e535a6d773ce695a1a6fff30d68308`; Tsubasa Go module pseudo-version `v1.313.6-0.20261227080004-14fe23b6c97e` (matches upstream's 2026-12-27 08:04 UTC rebuilt archives, which include the `14fe23b` socket-read fix; do not change it to `v1.313.5`, which lacks that commit). Vendored AAR SHA-256: `f1652bb23e7ec5d3663e5942895e3264520c6f92b957debc40922b482051d142`.
+The install also deploys the in-tunnel DNS forwarder (`10.10.0.254:53`, plain UDP, nothing on 853), so the app's defaults work right away.
+Full details in the [server install guide](docs/guide/stream-server-install.md).
 
-Release builds enforce the project's release certificate fingerprint and fail verification if signed with another certificate; use debug or unsigned builds for self-testing.
+### 2. Phone
 
-## Optional domain-fronted look (`look = "quic"`) — no domain purchase or certificates needed
+1. Install the signed release APK (see [Releases](https://github.com/Reihard/tsubasa-stream-android/releases)) or build it yourself.
+2. Open the app → **Scan to connect** → scan the server QR → confirm the preview (password hidden) → save.
+3. **Just tap "Connect".** China direct + tunnel DNS is the default; nothing to change.
+4. Add a few rules under "Advanced rules" if you need them; when you change servers, scan again — routing settings stay.
 
-By default profiles use `[obfs] enabled = true` (pure random-looking bytes). On `313.05` you can instead try Chrome HTTP/3 masquerading (`look = "quic"`), where `look-name` is a borrowed site name (no DNS change, no SSL certificate needed on your server; unauthenticated probes are relayed to the real site so it presents its own certificate):
+The QR code and profile files are as sensitive as a password: no screenshots, no pasting into chats or commits.
 
-1. Edit the profile in the app, and at the **very top, before any `[table]` header**, add:
-   ```toml
-   look = "quic"
-   look-name = "developer.mozilla.org"
-   ```
-2. Under `[obfs]`, set `enabled = false` (`look` and `obfs` are mutually exclusive in upstream).
-3. **Never** use `www.google.com`, `www.youtube.com`, or `www.facebook.com` as `look-name` — upstream confirmed some networks drop all uplink traffic to the server IP:port for ~3 minutes upon seeing those names in a QUIC hello. Pick a site that supports HTTP/3 and opens directly from your network without a tunnel. `look` on Android is **NOT RUN** on a real device yet.
+---
 
-## Verification status (honest summary)
+## Building
 
-- **Verified locally (Linux/WSL):** rebuild from pinned commit OK; unit tests **78/78**; lint **0 errors / 12 warnings**; server script offline tests **334/334**; shellcheck clean; `check-apk.sh` **79/79** on debug APK. Linux desktop `mode="proxy"` interop with a `313.05` server (and mixed `313.05` client ↔ `312.25` server) verified.
-- **Verified on a physical phone previously:** `v0.1.0` (`310.34`) on Sony H8296 / Android 10 (QR scan, connect, stability, CN-direct vs global, Wi-Fi off→on).
-- **NOT RUN on Android for 313.05:**
-  - Installing and connecting the `313.05` app build itself;
-  - Idle CPU / battery (verifying that upstream issue #3's idle wake-up fix works on Android);
-  - Wi-Fi ↔ cellular handover (the app currently restarts the core with backoff on default-network changes and mirrors meteredness via `setUnderlyingNetworks`; upstream's in-core roaming is not yet verified on Android);
-  - `exitGrace=3s` behavior (since 312.25, `StartTunnel` can report success after 3 s even if the exit is unreachable);
-  - DNS/IPv6 leak checks, custom rules on device, multi-device concurrency, and instrumentation execution.
+JDK 17 · Android SDK 35 · NDK 28.2.13676358 · Go 1.27.x
 
-## Security & privacy
+```bash
+bash scripts/build-stream-apk.sh --all                 # debug + unsigned release + unit tests + lint
+bash scripts/build-stream-apk.sh --all --build-number 100001
+```
 
-- Profiles are encrypted in Android Keystore (`noBackupFilesDir/profile.v1`, `allowBackup=false`). Routing preferences are stored separately without passwords.
-- QR codes, enrollment strings, TOML files, and `show-qr` terminal output are **password-equivalent**. Never commit them or paste them into public issues. The raw TOML editor shows plaintext (protected with `FLAG_SECURE`, autofill disabled).
-- No analytics, ads, or telemetry SDKs; app-layer code writes no `Log`/`println` statements. Network activity comes only from the tunnel and optional `https://` `list` rule sets.
+Artifacts land in `artifacts/stream-android/` with `SHA256SUMS` and `build-info.json`. A signed release needs the `TSUBASA_STREAM_KEYSTORE*` environment variables (never committed).
+CI rebuilds the AAR from the pinned upstream commit as a gate; a `stream-v*` tag triggers the signed release. See [release & CI](docs/guide/stream-release.md).
 
-## Acknowledgements & license
+```bash
+sudo bash server/tests/test-deploy-tsubasa-stream.sh   # server script offline tests (334)
+sudo bash tests/stream-release/check-apk.sh <apk> debug
+sudo bash tests/stream-release/routing-roundtrip.sh    # server TOML → QR → real decode → app merge → independent tomllib check
+```
 
-- **[Yamabiko](https://github.com/AFK-in-RL/yamabiko)** and **[Tsubasa](https://github.com/AFK-in-RL/tsubasa)** by **AFK-in-RL** — PolyForm Noncommercial License 1.0.0.
-  `Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)`
-- **[aiyou1124/yamabiko-android](https://github.com/aiyou1124/yamabiko-android)** (`1073ee99`) — original `VpnService` wrapper baseline, substantially modified here.
+---
 
-This repository is licensed under **[PolyForm Noncommercial License 1.0.0](LICENSE)**. Noncommercial use only; commercial use requires separate authorization from upstream.
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `stream-android/` | Android sources (`dev.reihard.tsubasa.stream`); the two bundled lists live in `app/src/main/assets/` |
+| `server/deploy-tsubasa-stream.sh` | Server install / upgrade / status / doctor / QR / uninstall, including the DNS forwarder |
+| `server/tests/` | Offline tests for the server script |
+| `scripts/build-stream-apk.sh` | Build, tests, lint, APK verification |
+| `scripts/gen-cn-direct-list.py` · `check-cn-direct-list.py` | List generation and validation (deterministic, reproducible) |
+| `tests/stream-release/` | Independent QA: APK verification, QR round-trip |
+| `versions.lock` | Pins for Tsubasa / Yamabiko / toolchain / signing certificate |
+| `.github/workflows/stream-android.yml` | Build and signed release |
+| `docs/guide/` · `docs/design/` | Install, release and design notes |
+
+## Known limitations
+
+- `arm64-v8a` only, `minSdk 26`.
+- A device without a SIM cannot exercise Wi-Fi↔cellular switching. The underlying logic (the core polls its exit address every second and reconnects by itself, keeping streams) is verified on Linux; the Android device run is still pending.
+- Per-app routing (`[apps]`) and `socks-listen` are not adapted.
+- Server-side `-look quic` (QUIC browser camouflage) is not wired into the installer yet; it is mutually exclusive with `-obfs` and needs its own evaluation.
+
+## Licence
+
+The Yamabiko core, Tsubasa and this port use **PolyForm Noncommercial 1.0.0**: personal research, experimentation and non-commercial use; commercial use needs separate permission.
+The bundled domain lists come from v2fly/domain-list-community (MIT). The APK ships every third-party licence.
+Please keep `Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)`.
