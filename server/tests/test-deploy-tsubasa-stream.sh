@@ -46,6 +46,7 @@ TSUBASA_DIR="$OPT_ROOT/tsubasa-stream"
 TSUBASA_BIN="$TSUBASA_DIR/tsubasa-tun"
 TSUBASA_LICENSE="$TSUBASA_DIR/LICENSE"
 TSUBASA_NOTICE="$TSUBASA_DIR/NOTICE"
+DNS_FORWARDER="$TSUBASA_DIR/tsubasa-stream-dns.py"
 STATE_DIR="$TEST_ROOT/etc/tsubasa-stream"
 STATE_FILE="$STATE_DIR/state"
 PEERS_FILE="$STATE_DIR/peers.toml"
@@ -55,6 +56,8 @@ SYSCTL_FILE="$TEST_ROOT/etc/sysctl.d/99-tsubasa-stream.conf"
 SYSTEMD_DIR="$TEST_ROOT/etc/systemd/system"
 TSUBASA_UNIT="$SYSTEMD_DIR/tsubasa-stream.service"
 FIREWALL_UNIT="$SYSTEMD_DIR/tsubasa-stream-firewall.service"
+DNS_UNIT="$SYSTEMD_DIR/tsubasa-stream-dns.service"
+DNS_ADDR_UNIT="$SYSTEMD_DIR/tsubasa-stream-dns-addr.service"
 DEFAULT_OUT_DIR="$TEST_ROOT/root/tsubasa-stream-configs"
 OUT_DIR="$DEFAULT_OUT_DIR"
 TUN_DEVICE="$TEST_ROOT/dev/net/tun"
@@ -112,6 +115,10 @@ _svc_start() {
         [[ -n "$port" ]] || return 1
         printf '%s\n' "$port" >"$FAKE/tsubasa_port"
         : >"$FAKE/tsubasa_tun"
+    elif [[ "$unit" == "tsubasa-stream-dns.service" ]]; then
+        # The forwarder is a real python process in production; here its listening
+        # socket is represented by the port file the ss stub reports.
+        printf '53\n' >"$FAKE/dns_port"
     fi
     printf 'active\n' >"$FAKE/units/$unit"
 }
@@ -122,6 +129,8 @@ _svc_stop() {
         nft delete table inet tsubasa_stream >/dev/null 2>&1 || true
     elif [[ "$unit" == "tsubasa-stream.service" ]]; then
         rm -f "$FAKE/tsubasa_port" "$FAKE/tsubasa_tun"
+    elif [[ "$unit" == "tsubasa-stream-dns.service" ]]; then
+        rm -f "$FAKE/dns_port"
     fi
     printf 'inactive\n' >"$FAKE/units/$unit"
 }
@@ -239,6 +248,9 @@ ss() {
             cat "$FAKE/udp_foreign" 2>/dev/null || true
             if [[ -f "$FAKE/tsubasa_port" ]]; then
                 printf 'UNCONN 0 0 0.0.0.0:%s 0.0.0.0:*\n' "$(cat "$FAKE/tsubasa_port")"
+            fi
+            if [[ -f "$FAKE/dns_port" ]]; then
+                printf 'UNCONN 0 0 10.10.0.254:%s 0.0.0.0:*\n' "$(cat "$FAKE/dns_port")"
             fi
             ;;
         *-ltn*) cat "$FAKE/tcp_foreign" 2>/dev/null || true ;;
@@ -406,7 +418,7 @@ reset_env() {
     FAKE_OTHER_FORWARD=0
     rm -rf -- "$OPT_ROOT" "$STATE_DIR" "$TEST_ROOT/etc" "$TEST_ROOT/root" "$TEST_ROOT/dev" \
         "$FAKE/units" "$FAKE/enabled" "$FAKE/nft" "$FAKE/udp_foreign" "$FAKE/tcp_foreign" \
-        "$FAKE/tsubasa_port" "$FAKE/tsubasa_tun" "$FAKE/ip_forward" "$FAKE/peers_reloaded" \
+        "$FAKE/tsubasa_port" "$FAKE/tsubasa_tun" "$FAKE/dns_port" "$FAKE/ip_forward" "$FAKE/peers_reloaded" \
         "$FAKE/iface_tsubasa-stream" \
         "$TEST_ROOT/last.out" "$TEST_ROOT/last.err" "$CALLS"
     mkdir -p "$FAKE/units" "$FAKE/enabled" "$FAKE/nft" \

@@ -26,7 +26,7 @@ NDK_VERSION="28.2.13676358"
 # apksigner and zipalign are used for the APK read-back assertions below.
 BUILD_TOOLS_VERSION="35.0.0"
 # Release signing certificate fingerprint pinned by versions.lock and
-# versions.lock [signing]. A locally signed release with any other certificate
+# docs/guide/signing.md. A locally signed release with any other certificate
 # fails verification instead of being reported as a release artifact.
 RELEASE_CERT_SHA256="03:BF:57:14:D7:19:8F:C5:DF:5B:11:26:2B:FF:E6:51:B3:31:2F:C8:74:07:F5:B4:C6:4A:A3:76:F6:FF:BD:02"
 

@@ -11,7 +11,7 @@
 #
 # Expected values are the frozen release contract:
 #   package   dev.reihard.tsubasa.stream (debug suffix .debug)
-#   version   100000 / 313.05-100000, minSdk 26, targetSdk 35, arm64-v8a only
+#   version   100001 / 313.05-100001, minSdk 26, targetSdk 35, arm64-v8a only
 #   release certificate SHA-256 (when signed) 03:BF:...:BD:02
 #   debug certificate SHA-256 (Android Debug) 4D:DF:...:AC:CE
 set -uo pipefail
@@ -32,13 +32,13 @@ if [[ -z "$VARIANT" ]]; then
 fi
 [[ "$VARIANT" == debug || "$VARIANT" == release ]] || { echo "variant must be debug or release" >&2; exit 64; }
 
-BUILD_TOOLS="${BUILD_TOOLS:-${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/35.0.0}"
+BUILD_TOOLS="${BUILD_TOOLS:-$HOME/tsubasa-tools/android/build-tools/35.0.0}"
 if [[ ! -x "$BUILD_TOOLS/aapt2" ]]; then
     echo "aapt2 not found under BUILD_TOOLS=$BUILD_TOOLS" >&2
     exit 77
 fi
 if ! command -v java >/dev/null 2>&1; then
-    for candidate in "${JAVA_HOME:-}" "$HOME/tsubasa-tools/jdk17" "$HOME/tsubasa-tools/jdk"; do
+    for candidate in "${JAVA_HOME:-}" $HOME/tsubasa-tools/jdk17 $HOME/tsubasa-tools/jdk; do
         if [[ -n "$candidate" && -x "$candidate/bin/java" ]]; then
             export JAVA_HOME="$candidate"
             export PATH="$candidate/bin:$PATH"
@@ -99,8 +99,8 @@ PKG_CODE="$(sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p" <<<"$PKG_LINE"
 PKG_NAME_VERSION="$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" <<<"$PKG_LINE")"
 if [[ "$VARIANT" == debug ]]; then EXPECT_PKG="dev.reihard.tsubasa.stream.debug"; else EXPECT_PKG="dev.reihard.tsubasa.stream"; fi
 expect_eq "package name" "$PKG_NAME" "$EXPECT_PKG"
-expect_eq "versionCode" "$PKG_CODE" "100000"
-expect_eq "versionName" "$PKG_NAME_VERSION" "313.05-100000"
+expect_eq "versionCode" "$PKG_CODE" "100001"
+expect_eq "versionName" "$PKG_NAME_VERSION" "313.05-100001"
 expect_contains "minSdk 26" "$BADGING" "minSdkVersion:'26'"
 expect_contains "targetSdk 35" "$BADGING" "targetSdkVersion:'35'"
 expect_eq "native-code is arm64-v8a only" "$(grep -m1 '^native-code:' "$TMP/badging.txt")" "native-code: 'arm64-v8a'"

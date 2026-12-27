@@ -1,5 +1,6 @@
 package dev.reihard.tsubasa.stream.enroll
 
+import dev.reihard.tsubasa.stream.RouteToml
 import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.zip.Deflater
@@ -26,10 +27,6 @@ class EnrollPayloadTest {
         [streams]
         tcp = true
         udp = false
-
-        [route]
-        domestic = "none"
-        split = "client"
     """.trimIndent()
 
     private fun deflate(bytes: ByteArray, nowrap: Boolean = false): ByteArray {
@@ -243,6 +240,15 @@ class EnrollPayloadTest {
         assertTrue(message.contains("socks-listen"))
         // Fixed message: same input class, same text.
         assertEquals(message, invalid(enrollment(socks)).message)
+    }
+
+    @Test fun rejectsEnrollmentsCarryingLegacyRoutingTables() {
+        // Client and server upgrade together: a QR that still encodes a server-side
+        // [route]/[names] table is refused with the same fixed message as file import.
+        val withRoute = fakeToml + "\n\n[route]\ndomestic = \"cn\"\nsplit = \"client\"\n"
+        val withNames = fakeToml + "\n\n[names]\nenabled = false\n"
+        assertEquals(RouteToml.MESSAGE_LEGACY_TABLE, invalid(enrollment(withRoute)).message)
+        assertEquals(RouteToml.MESSAGE_LEGACY_TABLE, invalid(enrollment(withNames)).message)
     }
 
     @Test fun rejectedPayloadsNeverEchoTheSecret() {

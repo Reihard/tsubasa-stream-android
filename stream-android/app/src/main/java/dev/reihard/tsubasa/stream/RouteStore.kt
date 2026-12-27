@@ -4,8 +4,8 @@ import android.content.Context
 import org.json.JSONArray
 
 /**
- * Persistent, non-secret routing preferences (mode, custom rule lines and a
- * preserved legacy [route] section). Connection credentials stay in
+ * Persistent, non-secret routing preferences (mode, user rule lines, extra
+ * direct CIDRs and the DNS entry). Connection credentials stay in
  * [ProfileStore]'s Keystore-encrypted file; nothing here is a password or a
  * server address. The app has allowBackup=false, so this file is not exported
  * by cloud backup or device transfer either.
@@ -20,9 +20,8 @@ internal object RouteStore {
                 RoutePrefsCodec.MODE to store.getString(RoutePrefsCodec.MODE, null),
                 RoutePrefsCodec.RULES to store.getString(RoutePrefsCodec.RULES, null),
                 RoutePrefsCodec.DIRECT to store.getString(RoutePrefsCodec.DIRECT, null),
-                RoutePrefsCodec.DOMESTIC_CN to store.getBoolean(RoutePrefsCodec.DOMESTIC_CN, false).toString(),
-                RoutePrefsCodec.LEGACY to store.getString(RoutePrefsCodec.LEGACY, null),
-                RoutePrefsCodec.LEGACY_NAMES to store.getString(RoutePrefsCodec.LEGACY_NAMES, null),
+                RoutePrefsCodec.RESOLVER to store.getString(RoutePrefsCodec.RESOLVER, null),
+                RoutePrefsCodec.RESOLVER_ADDRESS to store.getString(RoutePrefsCodec.RESOLVER_ADDRESS, null),
             )
         )
     }
@@ -34,9 +33,8 @@ internal object RouteStore {
         editor.putString(RoutePrefsCodec.MODE, values[RoutePrefsCodec.MODE])
         editor.putString(RoutePrefsCodec.RULES, values[RoutePrefsCodec.RULES])
         editor.putString(RoutePrefsCodec.DIRECT, values[RoutePrefsCodec.DIRECT])
-        editor.putBoolean(RoutePrefsCodec.DOMESTIC_CN, values[RoutePrefsCodec.DOMESTIC_CN] == "true")
-        editor.putString(RoutePrefsCodec.LEGACY, values[RoutePrefsCodec.LEGACY])
-        editor.putString(RoutePrefsCodec.LEGACY_NAMES, values[RoutePrefsCodec.LEGACY_NAMES])
+        editor.putString(RoutePrefsCodec.RESOLVER, values[RoutePrefsCodec.RESOLVER])
+        editor.putString(RoutePrefsCodec.RESOLVER_ADDRESS, values[RoutePrefsCodec.RESOLVER_ADDRESS])
         check(editor.commit()) { "routing preferences were not written" }
     }
 }
@@ -46,26 +44,23 @@ internal object RoutePrefsCodec {
     const val MODE = "mode"
     const val RULES = "rules"
     const val DIRECT = "direct"
-    const val DOMESTIC_CN = "domesticCn"
-    const val LEGACY = "legacyRoute"
-    const val LEGACY_NAMES = "legacyNames"
+    const val RESOLVER = "resolver"
+    const val RESOLVER_ADDRESS = "resolverAddress"
 
     fun encode(prefs: RoutePrefs): Map<String, String?> = mapOf(
         MODE to prefs.mode.wire,
         RULES to JSONArray(prefs.rules).toString(),
         DIRECT to JSONArray(prefs.direct).toString(),
-        DOMESTIC_CN to prefs.customDomesticCn.toString(),
-        LEGACY to prefs.legacyRoute,
-        LEGACY_NAMES to prefs.legacyNames,
+        RESOLVER to prefs.resolver.wire,
+        RESOLVER_ADDRESS to prefs.resolverAddress,
     )
 
     fun decode(values: Map<String, String?>): RoutePrefs = RoutePrefs(
         mode = RouteMode.fromWire(values[MODE].orEmpty()) ?: RouteMode.CN_DIRECT,
         rules = strings(values[RULES]),
         direct = strings(values[DIRECT]),
-        customDomesticCn = values[DOMESTIC_CN] == "true",
-        legacyRoute = values[LEGACY]?.takeIf { it.isNotBlank() },
-        legacyNames = values[LEGACY_NAMES]?.takeIf { it.isNotBlank() },
+        resolver = ResolverMode.fromWire(values[RESOLVER]) ?: ResolverMode.TUNNEL,
+        resolverAddress = values[RESOLVER_ADDRESS].orEmpty(),
     )
 
     private fun strings(value: String?): List<String> {

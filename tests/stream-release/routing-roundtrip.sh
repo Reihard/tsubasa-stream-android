@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034  # globals below are read by the sourced deploy script
-# Independent QA cross-check for the routing refactor (2026-12-25):
+# Independent QA cross-check for the App-owned routing policy:
 # server-generated connection-only TOML -> enrollment QR -> real QR decode ->
-# real stream-android EnrollPayload.decode -> real RouteToml.merge / migrate
+# real stream-android EnrollPayload.decode -> real RouteToml.merge
 # (RoutePolicy.kt, RouteStore.kt) -> independent Python tomllib oracle.
 #
 # Flow (all inside a throwaway temp root; no host service, nft, sysctl or network):
 #   1. deploy-tsubasa-stream.sh create_device / write_device_outputs -> TOML + PNG
 #   2. zbarimg -> URI -> EnrollPayload.decode -> TOML bytes must equal the TOML file
 #   3. Python oracle: server TOML is connection-only (no route/names/apps/gateway)
-#   4. RoutingHarness.kt (real Kotlin code, JVM): default CN-direct merge, global,
-#      custom rules/CIDRs, legacy [route]/[names] migration & verbatim preservation,
-#      codec round-trip, validation/injection/size limits, idempotence
+#   4. RoutingHarness.kt (real Kotlin code, JVM): default CN-direct merge, explicit
+#      CN, global, user rule/CIDR ordering ahead of the bundled lists, rejection of
+#      a profile carrying legacy [route]/[names] tables, codec round-trip (incl.
+#      unknown resolver fallback), validation/injection/size limits
 #   5. Python tomllib oracle over the merged documents written by the harness
 #
 # Run as root in Linux/WSL:
@@ -42,7 +43,7 @@ for tool in bash python3 qrencode zbarimg sha256sum awk sed mktemp unzip; do
 done
 
 if ! command -v java >/dev/null 2>&1; then
-    for candidate in "${JAVA_HOME:-}" "$HOME/tsubasa-tools/jdk17" "$HOME/tsubasa-tools/jdk"; do
+    for candidate in "${JAVA_HOME:-}" $HOME/tsubasa-tools/jdk17 $HOME/tsubasa-tools/jdk; do
         if [[ -n "$candidate" && -x "$candidate/bin/java" ]]; then
             export JAVA_HOME="$candidate"
             export PATH="$candidate/bin:$PATH"
@@ -54,7 +55,7 @@ command -v java >/dev/null 2>&1 || { echo "missing java; set JAVA_HOME" >&2; exi
 
 GRADLE_MODULE_CACHE=""
 for candidate in "${GRADLE_CACHE:-}" /root/.gradle/caches/modules-2/files-2.1 \
-    "$HOME/.gradle/caches/modules-2/files-2.1"; do
+    $HOME/.gradle/caches/modules-2/files-2.1 "$HOME/.gradle/caches/modules-2/files-2.1"; do
     if [[ -n "$candidate" && -d "$candidate/org.jetbrains.kotlin/kotlin-compiler-embeddable" ]]; then
         GRADLE_MODULE_CACHE="$candidate"
         break
@@ -87,9 +88,16 @@ COROUTINES="$(jar_of org.jetbrains.kotlinx kotlinx-coroutines-core-jvm 1.10.2)" 
     echo "kotlinx-coroutines-core-jvm jar not found" >&2; exit 77; }
 JSON_JAR="$(jar_of org.json json 20250517)" || { echo "org.json jar not found in Gradle cache" >&2; exit 77; }
 
-ANDROID_JAR="${ANDROID_JAR:-${ANDROID_HOME:-$HOME/Android/Sdk}/platforms/android-35/android.jar}"
-if [[ ! -f "$ANDROID_JAR" ]]; then
-    for candidate in "${ANDROID_HOME:-$HOME/Android/Sdk}"/platforms/android-*/android.jar "$HOME/tsubasa-tools/android/platforms/android-"*/android.jar; do
+ANDROID_JAR="${ANDROID_JAR:-}"
+if [[ -z "$ANDROID_JAR" ]]; then
+    # Standard SDK locations first (ANDROID_HOME / ANDROID_SDK_ROOT), then a
+    # tsubasa-tools checkout under $HOME.
+    for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/tsubasa-tools/android"; do
+        [[ -n "$root" && -f "$root/platforms/android-35/android.jar" ]] && { ANDROID_JAR="$root/platforms/android-35/android.jar"; break; }
+    done
+fi
+if [[ -z "$ANDROID_JAR" ]]; then
+for candidate in "${ANDROID_HOME:-}"/platforms/android-*/android.jar "${ANDROID_SDK_ROOT:-}"/platforms/android-*/android.jar "$HOME"/tsubasa-tools/android/platforms/android-*/android.jar; do
         [[ -f "$candidate" ]] && { ANDROID_JAR="$candidate"; break; }
     done
 fi
@@ -173,7 +181,7 @@ COMPILER_CP="$COMPILER:$STDLIB:$SCRIPT_RT:$REFLECT:$DAEMON:$TROVE:$ANNOT:$COROUT
 if ! java -cp "$COMPILER_CP" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
     -nowarn -no-stdlib -jvm-target 17 \
     -classpath "$STDLIB:$REFLECT:$ANDROID_JAR:$JSON_JAR" -d "$CLASSES" \
-    "$ENROLL" "$WORK/CheckProfile.kt" "$ROUTE_POLICY" "$ROUTE_STORE" "$HARNESS" \
+    "$ENROLL" "$WORK/CheckProfile.kt" "$ROUTE_POLICY" "$MAIN/DirectList.kt" "$ROUTE_STORE" "$HARNESS" \
     >"$WORK/kotlinc.log" 2>&1; then
     echo "Kotlin compilation of the routing harness failed:" >&2
     cat "$WORK/kotlinc.log" >&2
@@ -208,41 +216,37 @@ def load(name):
     return doc
 
 d = load("default.toml")
-assert d["route"] == {"domestic": "cn", "split": "client", "ipv6": "block"}, d["route"]
+# CN direct: the App-owned policy bundles the direct domain list and disables the
+# core's IP-ownership probe (names.auto), which misclassifies Chinese sites that
+# resolve to overseas CDN IPs. Unmatched names go through the tunnel; the core's
+# built-in China IP table stays the only IP-level fallback.
+assert d["route"] == {"domestic": "cn", "split": "client", "ipv6": "block", "rules": ["list,cn-proxy.txt,proxy", "list,cn-direct.txt,direct"]}, d["route"]
 assert d["names"] == {"enabled": True}, d["names"]
 
 g = load("global.toml")
 assert g["route"] == {"domestic": "none", "split": "client", "ipv6": "block"}, g["route"]
-assert g["names"] == {"enabled": True}, g["names"]
+# Global: no name rules, so the desk is off and every question goes through the tunnel without a probe.
+assert g["names"] == {"enabled": False}, g["names"]
 
 c = load("cn.toml")
 assert c["route"] == d["route"] and c["names"] == d["names"]
 
-u = load("custom.toml")
-assert u["route"]["domestic"] == "none" and u["route"]["split"] == "client" and u["route"]["ipv6"] == "block"
-assert u["route"]["rules"] == [
-    "suffix,example.cn,direct",
-    "domain,full.example.com,proxy",
-    "keyword,ads,block",
-    "list,https://example.org/rules.txt,proxy",
-], u["route"].get("rules")
-assert u["route"]["direct"] == ["192.168.0.0/16", "10.0.0.0/8"], u["route"].get("direct")
-assert u["names"] == {"enabled": True}, u["names"]
+cu = load("cn-user.toml")
+assert cu["route"] == {
+    "domestic": "cn",
+    "split": "client",
+    "ipv6": "block",
+    "rules": [
+        "suffix,corp.internal,direct",
+        "list,cn-proxy.txt,proxy",
+        "list,cn-direct.txt,direct",
+    ],
+    "direct": ["10.0.0.0/8"],
+}, cu["route"]
+assert cu["names"] == {"enabled": True}, cu["names"]
 
-uc = load("custom-cn.toml")
-assert uc["route"]["domestic"] == "cn"
-assert uc["route"]["rules"] == u["route"]["rules"] and uc["route"]["direct"] == u["route"]["direct"]
-
-legacy_in = tomllib.loads((out / "legacy-input.toml").read_text(encoding="utf-8"))
-assert legacy_in["route"] == {"domestic": "none", "split": "client"}, legacy_in["route"]
-assert legacy_in["names"] == {"enabled": False}, legacy_in["names"]
-m = load("legacy-migrated.toml")
-assert m["route"] == legacy_in["route"], f"legacy route changed: {m['route']}"
-assert m["names"] == legacy_in["names"], f"legacy names changed: {m['names']}"
-assert "ipv6" not in m["route"], "legacy route must be preserved verbatim (no injected ipv6)"
-
-print("PYTHON_TOMLLIB_OK merged docs: default, global, cn, custom, custom-cn, legacy-migrated")
+print("PYTHON_TOMLLIB_OK merged docs: default, global, cn, cn-user")
 print(f"PYTHON_ORACLE_OK default_route={d['route']} names={d['names']}")
 PY
 
-echo "ROUTING_ROUNDTRIP_PASS server connection TOML -> QR -> decoder -> App merge/migration (real Kotlin) -> tomllib"
+echo "ROUTING_ROUNDTRIP_PASS server connection TOML -> QR -> decoder -> App merge (real Kotlin) -> tomllib"

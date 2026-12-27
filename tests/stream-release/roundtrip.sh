@@ -36,7 +36,7 @@ for tool in bash python3 qrencode zbarimg sha256sum awk sed mktemp unzip; do
 done
 
 if ! command -v java >/dev/null 2>&1; then
-    for candidate in "${JAVA_HOME:-}" "$HOME/tsubasa-tools/jdk17" "$HOME/tsubasa-tools/jdk"; do
+    for candidate in "${JAVA_HOME:-}" $HOME/tsubasa-tools/jdk17 $HOME/tsubasa-tools/jdk; do
         if [[ -n "$candidate" && -x "$candidate/bin/java" ]]; then
             export JAVA_HOME="$candidate"
             export PATH="$candidate/bin:$PATH"
@@ -48,7 +48,7 @@ command -v java >/dev/null 2>&1 || { echo "missing java; set JAVA_HOME" >&2; exi
 
 GRADLE_MODULE_CACHE=""
 for candidate in "${GRADLE_CACHE:-}" /root/.gradle/caches/modules-2/files-2.1 \
-    "$HOME/.gradle/caches/modules-2/files-2.1"; do
+    $HOME/.gradle/caches/modules-2/files-2.1 "$HOME/.gradle/caches/modules-2/files-2.1"; do
     if [[ -n "$candidate" && -d "$candidate/org.jetbrains.kotlin/kotlin-compiler-embeddable" ]]; then
         GRADLE_MODULE_CACHE="$candidate"
         break

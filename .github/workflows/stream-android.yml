@@ -1,6 +1,6 @@
 # Tsubasa 流模式 Android 的 CI / 发布工作流。
 #
-# 设计要点（详见 README.md 与 versions.lock）：
+# 设计要点（详见 docs/guide/stream-release.md）：
 #   - 版本组合来自仓库根的 versions.lock（TOML）；不自动跟随 Yamabiko 上游。
 #   - 没有 schedule / pull_request 触发；只有 push、stream-v* tag 与 workflow_dispatch。
 #   - build job 使用仓库内 vendored、SHA-256 固定的 yamabiko.aar 产出 APK；
@@ -1180,7 +1180,7 @@ jobs:
               "sha256sum -c SHA256SUMS",
               f"apksigner verify --verbose --print-certs {e['ARTIFACT_STEM']}-release.apk",
               "```",
-              "`build-info.json` 记录包名、versionCode/versionName、SHA-256、签名证书与校验结果。详细说明见仓库 README.md 与 versions.lock。",
+              "`build-info.json` 记录包名、versionCode/versionName、SHA-256、签名证书与校验结果。详细说明见仓库 `docs/guide/stream-release.md`。",
               "",
               "### 许可证",
               "PolyForm Noncommercial License 1.0.0 — https://polyformproject.org/licenses/noncommercial/1.0.0",

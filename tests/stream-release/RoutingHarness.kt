@@ -18,6 +18,7 @@ import dev.reihard.tsubasa.stream.RoutePolicy
 import dev.reihard.tsubasa.stream.RoutePrefs
 import dev.reihard.tsubasa.stream.RoutePrefsCodec
 import dev.reihard.tsubasa.stream.RouteToml
+import dev.reihard.tsubasa.stream.ResolverMode
 import dev.reihard.tsubasa.stream.enroll.EnrollDecodeResult
 import dev.reihard.tsubasa.stream.enroll.EnrollPayload
 import java.io.File
@@ -67,100 +68,78 @@ fun main(args: Array<String>) {
     expect(!Regex("(?m)^\\s*(route|names|apps|gateway)\\s*=").containsMatchIn(connection), "server TOML has routing key")
     println("SERVER_TOML_CONNECTION_ONLY")
 
-    // 2. Defaults: CN direct, split=client, ipv6=block, names desk enabled.
+    // 2. Defaults: CN direct, split=client, ipv6=block, names desk enabled
+    //    without the auto probe, and the bundled direct list referenced.
     val default = RoutePrefs()
     expect(default.mode == RouteMode.CN_DIRECT, "default mode is not CN_DIRECT")
-    expect(default.rules.isEmpty() && default.direct.isEmpty(), "default custom lists not empty")
+    expect(default.rules.isEmpty() && default.direct.isEmpty(), "default user lists not empty")
     val mergedDefault = RouteToml.merge(connection, default)
     write(outDir, "default.toml", mergedDefault)
     expect(mergedDefault.contains("[route]\ndomestic = \"cn\"\nsplit = \"client\"\nipv6 = \"block\"\n"), "default route block")
-    expect(mergedDefault.contains("[names]\nenabled = true\n"), "default names block")
+expect(mergedDefault.contains("\"list,cn-proxy.txt,proxy\"") && mergedDefault.contains("\"list,cn-direct.txt,direct\""), "default route missing bundled list rules")
+    expect(mergedDefault.contains("[names]\nenabled = true\n") && !mergedDefault.contains("auto = false"), "default names block")
+    expect(!mergedDefault.contains("auto = true"), "default names probe enabled")
     println("DEFAULT_CN_DIRECT_OK")
 
     // 3. Global and explicit CN presets.
     val mergedGlobal = RouteToml.merge(connection, RoutePrefs(mode = RouteMode.GLOBAL))
     write(outDir, "global.toml", mergedGlobal)
     expect(mergedGlobal.contains("[route]\ndomestic = \"none\"\nsplit = \"client\"\nipv6 = \"block\"\n"), "global route block")
-    expect(mergedGlobal.contains("[names]\nenabled = true\n"), "global names block")
+    expect(mergedGlobal.contains("[names]\nenabled = false\n"), "global names block")
+    // The connection profile legitimately has [fec]/[obfs] enabled = true, so the
+    // names desk check must be scoped to the [names] table, not the whole document.
+    expect(!mergedGlobal.contains("[names]\nenabled = true"), "global names desk enabled")
+    expect(!mergedGlobal.contains("auto ="), "global names probe emitted")
+    expect(!mergedGlobal.contains("rules =") && !mergedGlobal.contains("list,"), "global route has a list rule")
     val mergedCn = RouteToml.merge(connection, RoutePrefs(mode = RouteMode.CN_DIRECT))
     write(outDir, "cn.toml", mergedCn)
     expect(mergedCn == mergedDefault, "explicit CN != default")
+expect(mergedCn.contains("\"list,cn-proxy.txt,proxy\"") && mergedCn.contains("\"list,cn-direct.txt,direct\""), "explicit CN missing bundled list rules")
     println("PRESETS_OK")
 
-    // Presets must ignore stale legacy fields and never re-emit a legacy [names].
-    val presetWithLegacy = RoutePolicy.renderPolicy(
-        RoutePrefs(
-            mode = RouteMode.GLOBAL,
-            legacyRoute = "[route]\ndomestic = \"cn\"\nsplit = \"client\"\n",
-            legacyNames = "[names]\nenabled = false\n",
-        )
+    // 4. CN direct with user rules / CIDRs: user rules come first, then the
+    //    bundled proxy list, then the bundled direct list; user CIDRs are kept.
+    val userPrefs = RoutePrefs(
+        mode = RouteMode.CN_DIRECT,
+        rules = listOf("suffix,corp.internal,direct"),
+        direct = listOf("10.0.0.0/8"),
     )
-    expect(presetWithLegacy.contains("domestic = \"none\""), "preset kept legacy domestic")
-    expect(presetWithLegacy.contains("[names]\nenabled = true"), "preset kept legacy names")
-    expect(!presetWithLegacy.contains("enabled = false"), "preset emitted legacy names disabled")
-    println("PRESETS_IGNORE_LEGACY_OK")
+    val mergedUser = RouteToml.merge(connection, userPrefs)
+    write(outDir, "cn-user.toml", mergedUser)
+    val userRuleAt = mergedUser.indexOf("\"suffix,corp.internal,direct\"")
+    val proxyListAt = mergedUser.indexOf("\"list,cn-proxy.txt,proxy\"")
+    val directListAt = mergedUser.indexOf("\"list,cn-direct.txt,direct\"")
+    expect(userRuleAt >= 0, "CN user rule missing")
+    expect(proxyListAt >= 0, "CN bundled proxy list missing")
+    expect(directListAt >= 0, "CN bundled direct list missing")
+    expect(userRuleAt < proxyListAt && proxyListAt < directListAt, "CN user rule not before bundled lists")
+    expect(mergedUser.contains("direct = [\n  \"10.0.0.0/8\",\n]\n"), "CN direct block missing user CIDR")
+    expect(mergedUser.contains("[names]\nenabled = true\n"), "CN user-rules names block")
+    println("CN_USER_RULES_OK")
 
-    // 4. Custom mode: validated rules + direct CIDRs, names enabled, ipv6 blocked.
-    val custom = RoutePrefs(
-        mode = RouteMode.CUSTOM,
-        rules = listOf(
-            "suffix,example.cn,direct",
-            "domain,full.example.com,proxy",
-            "keyword,ads,block",
-            "list,https://example.org/rules.txt,proxy",
-        ),
-        direct = listOf("192.168.0.0/16", "10.0.0.0/8"),
-        customDomesticCn = false,
-    )
-    val mergedCustom = RouteToml.merge(connection, custom)
-    write(outDir, "custom.toml", mergedCustom)
-    expect(mergedCustom.contains("rules = [\n  \"suffix,example.cn,direct\",\n"), "custom rules block")
-    expect(mergedCustom.contains("direct = [\n  \"192.168.0.0/16\",\n"), "custom direct block")
-    expect(mergedCustom.contains("ipv6 = \"block\""), "custom ipv6 not blocked")
-    expect(mergedCustom.contains("[names]\nenabled = true\n"), "custom names not enabled")
-    val customCn = custom.copy(customDomesticCn = true)
-    val mergedCustomCn = RouteToml.merge(connection, customCn)
-    write(outDir, "custom-cn.toml", mergedCustomCn)
-    expect(mergedCustomCn.contains("domestic = \"cn\""), "custom domestic cn missing")
-    println("CUSTOM_OK rules=${custom.rules.size} direct=${custom.direct.size}")
+    // 5. A profile that still carries a legacy [route]/[names] table is rejected.
+    val legacyProfile = connection + "\n\n[route]\ndomestic = \"cn\"\n"
+    expect(RouteToml.hasLegacyTable(legacyProfile), "legacy [route] table not detected")
+    var legacyRejected = false
+    try {
+        RouteToml.merge(legacyProfile, RoutePrefs())
+    } catch (e: RouteConfigException) {
+        legacyRejected = true
+        expect(e.message == RouteToml.MESSAGE_LEGACY_TABLE, "legacy table rejection message mismatch")
+    }
+    expect(legacyRejected, "legacy table profile was accepted")
+    println("LEGACY_TABLE_REJECTED_OK")
 
-    // 5. Legacy migration: old server TOML ([route] domestic=none + [names] enabled=false).
-    val legacyRoute = "[route]\ndomestic = \"none\"\nsplit = \"client\"\n"
-    val legacyNames = "[names]\nenabled = false\n"
-    val legacyToml = connection.trimEnd() + "\n\n" + legacyRoute + "\n" + legacyNames
-    write(outDir, "legacy-input.toml", legacyToml)
-    val migration = RouteToml.migrate(legacyToml, RoutePrefs())
-    expect(migration.migrated, "legacy profile not migrated")
-    expect(migration.prefs.mode == RouteMode.CUSTOM, "migration mode is not CUSTOM")
-    expect(migration.prefs.legacyRoute?.trim() == legacyRoute.trim(), "legacy [route] not preserved verbatim")
-    expect(migration.prefs.legacyNames?.trim() == legacyNames.trim(), "legacy [names] not preserved verbatim")
-    expect(!migration.profile.contains("[route]") && !migration.profile.contains("[names]"), "migrated connection still has routing tables")
-    expect(migration.profile.toByteArray(Charsets.UTF_8).size < legacyToml.toByteArray(Charsets.UTF_8).size, "migrated profile not smaller")
-    val mergedLegacy = RouteToml.merge(migration.profile, migration.prefs)
-    write(outDir, "legacy-migrated.toml", mergedLegacy)
-    expect(mergedLegacy.contains(legacyRoute.trim()), "merged legacy [route] differs")
-    expect(mergedLegacy.contains(legacyNames.trim()), "merged legacy [names] differs")
-    // Re-running migration on the already-migrated profile is a no-op.
-    val again = RouteToml.migrate(migration.profile, migration.prefs)
-    expect(!again.migrated && again.profile == migration.profile, "migration not idempotent")
-    // Re-merging an already-merged document does not duplicate tables.
-    val mergedTwice = RouteToml.merge(mergedDefault, default)
-    expect(mergedTwice == mergedDefault, "merge is not idempotent")
-    println("LEGACY_MIGRATION_OK")
-
-    // 6. Explicitly replacing a legacy policy drops both legacy tables and enables names.
-    val replaced = RoutePolicy.customPrefs(listOf("suffix,example.cn,direct"), emptyList(), false)
-    expect(replaced.legacyRoute == null && replaced.legacyNames == null, "customPrefs kept legacy fields")
-    val renderedReplaced = RoutePolicy.renderPolicy(replaced)
-    expect(renderedReplaced.contains("[names]\nenabled = true"), "replaced policy names disabled")
-    println("LEGACY_REPLACE_OK")
-
-    // 7. Persisted prefs codec round-trip (SharedPreferences map shape).
+    // 6. Persisted prefs codec round-trip (SharedPreferences map shape).
     val codecCases = listOf(
-        migration.prefs,
-        RoutePrefs(mode = RouteMode.CUSTOM, rules = custom.rules, direct = custom.direct, customDomesticCn = true),
-        RoutePrefs(mode = RouteMode.GLOBAL),
         RoutePrefs(),
+        RoutePrefs(mode = RouteMode.CN_DIRECT, rules = userPrefs.rules, direct = userPrefs.direct),
+        RoutePrefs(mode = RouteMode.GLOBAL),
+        RoutePrefs(
+            mode = RouteMode.CN_DIRECT,
+            resolver = ResolverMode.CUSTOM,
+            resolverAddress = "10.10.0.254",
+        ),
     )
     for ((index, prefs) in codecCases.withIndex()) {
         val roundTrip = RoutePrefsCodec.decode(RoutePrefsCodec.encode(prefs))
@@ -168,9 +147,10 @@ fun main(args: Array<String>) {
     }
     val corrupt = RoutePrefsCodec.decode(mapOf("mode" to "bogus", "rules" to "not-json", "direct" to "{}"))
     expect(corrupt.mode == RouteMode.CN_DIRECT && corrupt.rules.isEmpty() && corrupt.direct.isEmpty(), "corrupt prefs fallback")
+    expect(RoutePrefsCodec.decode(mapOf(RoutePrefsCodec.RESOLVER to "config")).resolver == ResolverMode.TUNNEL, "unknown resolver fallback")
     println("CODEC_OK cases=${codecCases.size}")
 
-    // 8. Validation / injection / size limits (fixed messages, never echo input).
+    // 7. Validation / injection / size limits (fixed messages, never echo input).
     expectRejected("rule-newline-injection") { RoutePolicy.normalizeRule("suffix,evil.cn,direct\n[route]") }
     expectRejected("rule-quote") { RoutePolicy.normalizeRule("suffix,evil\".cn,direct") }
     expectRejected("rule-backslash") { RoutePolicy.normalizeRule("keyword,a\\b,proxy") }
@@ -189,13 +169,10 @@ fun main(args: Array<String>) {
     expectRejected("oversize-editor-text") { RoutePolicy.parseRulesText("keyword,a,proxy\n" + "x".repeat(RoutePolicy.MAX_EDITOR_CHARS)) }
     // Persisted, tampered values are re-validated before rendering.
     expectRejected("persisted-rule-injection") {
-        RoutePolicy.renderRoute(RoutePrefs(mode = RouteMode.CUSTOM, rules = listOf("suffix,evil.cn,direct\n[route]")))
+        RoutePolicy.renderRoute(RoutePrefs(mode = RouteMode.CN_DIRECT, rules = listOf("suffix,evil.cn,direct\n[route]")))
     }
     expectRejected("persisted-direct-zero") {
-        RoutePolicy.renderRoute(RoutePrefs(mode = RouteMode.CUSTOM, direct = listOf("0.0.0.0/0")))
-    }
-    expectRejected("persisted-corrupt-legacy") {
-        RoutePolicy.renderRoute(RoutePrefs(mode = RouteMode.CUSTOM, legacyRoute = "domestic = \"none\"\n"))
+        RoutePolicy.renderRoute(RoutePrefs(mode = RouteMode.CN_DIRECT, direct = listOf("0.0.0.0/0")))
     }
     println("VALIDATION_OK")
     println("ROUTING_HARNESS_PASS")

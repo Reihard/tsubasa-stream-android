@@ -43,7 +43,7 @@ data class VpnState(
     val sent: Long = 0,
 )
 
-internal class VpnRequest(private val toml: String) {
+internal class VpnRequest(private val toml: String, val resolver: ResolverMode, val resolverAddress: String) {
     val stopped = CompletableDeferred<Unit>()
 
     @Volatile
@@ -55,6 +55,9 @@ internal class VpnRequest(private val toml: String) {
      * logged, persisted in plaintext, or put into an Intent.
      */
     val config: String get() = toml
+
+    /** The routing preferences the request was made with; see [DirectList.systemDns]. */
+    val routePrefs: RoutePrefs get() = RoutePrefs(resolver = resolver, resolverAddress = resolverAddress)
 
     /** True after the default network changed and the core must be restarted. */
     val restartPending: Boolean get() = restartRequested
@@ -71,6 +74,7 @@ internal class VpnRequest(private val toml: String) {
 
 private const val CONNECT = "dev.reihard.tsubasa.stream.CONNECT"
 private const val DISCONNECT = "dev.reihard.tsubasa.stream.DISCONNECT"
+private const val DUMP_LOGS = "dev.reihard.tsubasa.stream.DUMP_LOGS"
 private const val CHANNEL_ID = "vpn"
 private const val NOTIFICATION_ID = 1
 
@@ -85,16 +89,16 @@ object VpnSession {
         private set
 
     @Synchronized
-    internal fun reserve(config: String): VpnRequest? {
+    internal fun reserve(config: String, resolver: ResolverMode = ResolverMode.TUNNEL, resolverAddress: String = ""): VpnRequest? {
         if (current != null) return null
-        val request = VpnRequest(config)
+        val request = VpnRequest(config, resolver, resolverAddress)
         current = request
         mutableState.value = VpnState(Phase.CONNECTING)
         return request
     }
 
-    fun connect(context: Context, config: String) {
-        val request = reserve(config) ?: return
+    fun connect(context: Context, config: String, resolver: ResolverMode = ResolverMode.TUNNEL, resolverAddress: String = "") {
+        val request = reserve(config, resolver, resolverAddress) ?: return
         try {
             checkNotNull(context.startForegroundService(
                 Intent(context, YamabikoVpnService::class.java).setAction(CONNECT),
@@ -162,6 +166,13 @@ class YamabikoVpnService : VpnService() {
     private var hadNetwork = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == DUMP_LOGS) {
+            // Debug builds only: hand the core's in-memory log (Mobile.Logs is the
+            // only sink; nothing reaches logcat) to the app's private dir so adb
+            // `run-as` can read it. Never touches a running tunnel.
+            if (BuildConfig.DEBUG) dumpCoreLogs()
+            return START_NOT_STICKY
+        }
         if (intent?.action == DISCONNECT) {
             // The notification action must also cancel a request that is still
             // connecting, before the worker has become active.
@@ -298,6 +309,27 @@ class YamabikoVpnService : VpnService() {
         }
     }
 
+    /** Debug builds only: append what the Go core logged, and the live names-desk
+     *  state, to `noBackupFilesDir/tunnel/core.log`. */
+    private fun dumpCoreLogs() {
+        try {
+            val dir = noBackupFilesDir.resolve("tunnel").apply { mkdirs() }
+            val sb = StringBuilder()
+            sb.append("=== ").append(java.util.Date()).append(" core logs ===\n").append(Mobile.logs()).append('\n')
+            for (target in listOf("/names", "/status")) {
+                val r = try {
+                    Mobile.tunnelControl("GET", target, "")
+                } catch (e: Exception) {
+                    "ERR ${e.javaClass.simpleName}"
+                }
+                sb.append("=== control ").append(target).append(" ===\n").append(r).append('\n')
+            }
+            dir.resolve("core.log").appendText(sb.toString())
+        } catch (_: Exception) {
+            // Diagnostics only: never let it interfere with the service.
+        }
+    }
+
     private fun stopNetworkMonitoring() {
         networkCallback?.let { callback ->
             try {
@@ -359,7 +391,7 @@ class YamabikoVpnService : VpnService() {
                     continue
                 }
                 val tunnel = try {
-                    establishTunnel(TunnelSettings.parse(json))
+                    establishTunnel(TunnelSettings.parse(json), request.config, request.routePrefs)
                 } catch (_: Exception) {
                     return "无法建立 VPN 接口，请检查隧道地址、DNS 和 MTU。"
                 } ?: return "系统未授予 VPN 权限，请重新连接。"
@@ -402,6 +434,19 @@ class YamabikoVpnService : VpnService() {
 
     private suspend fun startCore(request: VpnRequest, flow: TunnelPackets): String = coroutineScope {
         val dir = noBackupFilesDir.resolve("tunnel").apply { mkdirs() }
+        // CN direct references the bundled list by relative name. The core reads
+        // it once at startTunnel and a missing file fails the connect, so install
+        // it (idempotently) first; global mode has no such rule and never touches
+        // the asset. Any failure becomes one fixed message, never the exception.
+        if (request.config.contains(DirectList.ruleLine()) || request.config.contains(DirectList.proxyRuleLine())) {
+            try {
+                DirectList.installReferenced(dir, request.config, asset = { assets.open(it) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw IllegalStateException(DirectList.MESSAGE_INSTALL_FAILED)
+            }
+        }
         // startTunnel waits synchronously for the server's handshake. Cancel it
         // from another thread so Stop and a network switch also work during
         // that wait.
@@ -417,7 +462,7 @@ class YamabikoVpnService : VpnService() {
         }
     }
 
-    private fun establishTunnel(settings: TunnelSettings): ParcelFileDescriptor? {
+    private fun establishTunnel(settings: TunnelSettings, config: String, prefs: RoutePrefs): ParcelFileDescriptor? {
         val builder = Builder()
             .setSession("Tsubasa")
             .setConfigureIntent(openApp())
@@ -434,7 +479,11 @@ class YamabikoVpnService : VpnService() {
             val notMetered = underlyingNotMetered ?: isNotMetered(underlying) ?: false
             builder.setMetered(!notMetered)
         }
-        for (dns in settings.dns) builder.addDnsServer(dns)
+        // In list mode hand the system a resolver nobody serves DoT on, so its
+        // questions arrive as plain UDP 53 for the names desk (see DirectList.systemDns).
+        // The core keeps its own `dns` for the names the list does not cover.
+        val systemDns = DirectList.systemDns(config, prefs, settings.dns)
+        for (dns in systemDns) builder.addDnsServer(dns)
         val routes = ipv4Routes(settings.outside, Build.VERSION.SDK_INT >= 33)
         for (route in routes.include) builder.addRoute(route.address, route.prefix)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -490,6 +539,9 @@ class YamabikoVpnService : VpnService() {
 }
 
 internal fun safeStartError(raw: String): String = when {
+    raw == RouteToml.MESSAGE_LEGACY_TABLE -> RouteToml.MESSAGE_LEGACY_TABLE
+    raw == DirectList.MESSAGE_INSTALL_FAILED -> DirectList.MESSAGE_INSTALL_FAILED
+    raw == DirectList.MESSAGE_RESOLVER_INVALID -> DirectList.MESSAGE_RESOLVER_INVALID
     "did not come up" in raw || "timeout" in raw -> "连接超时，请核对服务器、密码和网络。"
     "socks-listen" in raw -> "VPN 模式不支持 socks-listen，请从配置中移除。"
     "[apps]" in raw -> "此模式不支持桌面端的 [apps] 规则，请移除后重试。"

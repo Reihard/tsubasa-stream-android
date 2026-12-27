@@ -7,7 +7,7 @@
 # It never edits the existing tsubasa-wg / tsubasa-test-* / sing-box services,
 # /opt/tsubasa/tsubasa-tun, or any nftables table other than its own.
 #
-# Version lock (docs/guide/server-deploy.md):
+# Version lock (docs/design/stream-mvp-plan.md):
 #   tsubasa-tun 313.05 (wire protocol 2; generation of 310, works with any 310
 #   at the other end).  Only the pinned builds below are
 #   accepted; --tsubasa-bin / --tsubasa-url are alternate *sources* for the
@@ -52,7 +52,7 @@
 #     [streams]). It never contains [route], [names], [apps] or [gateway]:
 #     the routing policy (global / CN-direct / custom) belongs to the Android
 #     App, which merges its own choice with the imported connection config.
-#     See docs/guide/server-deploy.md and docs/design/why-streams-313.md.
+#     See docs/design/stream-routing-app-policy.md.
 #   * Client enrollment QR text is exactly:
 #         tsubasa-stream://enroll/v1/<base64url(zlib(TOML))>
 #     with a standard RFC1950 zlib stream (Python zlib.compress), base64url
@@ -67,7 +67,7 @@
 #
 # Subcommands: install, status, doctor, upgrade, uninstall, show-qr, new-device.
 # Every command accepts --dry-run. Mutating commands require root.
-# See docs/guide/server-deploy.md. Do not run with `bash -x`.
+# See docs/guide/stream-server-install.md. Do not run with `bash -x`.
 
 set -euo pipefail
 umask 077
@@ -101,6 +101,10 @@ SYSCTL_FILE="/etc/sysctl.d/99-tsubasa-stream.conf"
 SYSTEMD_DIR="/etc/systemd/system"
 TSUBASA_UNIT="$SYSTEMD_DIR/tsubasa-stream.service"
 FIREWALL_UNIT="$SYSTEMD_DIR/tsubasa-stream-firewall.service"
+DNS_UNIT="$SYSTEMD_DIR/tsubasa-stream-dns.service"
+DNS_ADDR_UNIT="$SYSTEMD_DIR/tsubasa-stream-dns-addr.service"
+DNS_FORWARDER="$TSUBASA_DIR/tsubasa-stream-dns.py"
+DNS_UPSTREAM="1.1.1.1 8.8.8.8"
 DEFAULT_OUT_DIR="/root/tsubasa-stream-configs"
 
 TUN_IF="tsubasa-stream"
@@ -150,6 +154,9 @@ IP_FORWARD_ORIGINAL=""
 TSUBASA_BIN_CHANGED=0
 UNIT_CHANGED=0
 FW_UNIT_CHANGED=0
+DNS_FWD_CHANGED=0
+DNS_UNIT_CHANGED=0
+DNS_ADDR_UNIT_CHANGED=0
 NFT_CHANGED=0
 PEERS_CHANGED=0
 WRITE_CHANGED=0
@@ -962,6 +969,115 @@ EOF
     UNIT_CHANGED="$WRITE_CHANGED"
 }
 
+# The Android app hands the system this resolver so its plain UDP 53 questions
+# reach the names desk (Android Private DNS would turn 1.1.1.1 into DoT). It is
+# the last host of the tunnel network, never the gateway: Yamabiko 313.05's
+# mesh node owns the address beside the client's (10.10.0.1) as its DNS and
+# answers every question sent there as direct, before any list rule.
+dns_forwarder_addr() {
+    local base="${SERVER_TUN_ADDR%/*}" prefix="${SERVER_TUN_ADDR#*/}"
+    [[ "$prefix" == "24" ]] || die "unsupported tunnel prefix /$prefix for the DNS forwarder (expected /24)"
+    echo "${base%.*}.254"
+}
+
+write_dns_forwarder() {
+    atomic_write "$DNS_FORWARDER" 0644 <<EOF
+#!/usr/bin/env python3
+# Managed by deploy-tsubasa-stream.sh - do not edit by hand.
+"""Plain UDP-53 forwarder on the tunnel address only; no DoT on 853. Relays to
+clean upstreams from this server's own vantage point. Read by the Tsubasa
+Android app in list mode (see DirectList.TUNNEL_DNS)."""
+import os, socket, sys, threading
+BIND = os.environ.get("TS_DNS_BIND", "$(dns_forwarder_addr)")
+UPSTREAM = os.environ.get("TS_DNS_UPSTREAM", "$DNS_UPSTREAM").split()
+TIMEOUT = float(os.environ.get("TS_DNS_TIMEOUT", "3.0"))
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.bind((BIND, 53))
+def upstream_query(payload):
+    for server in UPSTREAM:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as up:
+                up.settimeout(TIMEOUT)
+                up.sendto(payload, (server, 53))
+                data, _ = up.recvfrom(4096)
+                return data
+        except OSError:
+            continue
+    return None
+def handle(payload, client):
+    reply = upstream_query(payload)
+    if reply is not None:
+        try:
+            sock.sendto(reply, client)
+        except OSError:
+            pass
+sys.stderr.write("tsubasa-stream-dns: listening %s:53 -> %s\n" % (BIND, " ".join(UPSTREAM)))
+sys.stderr.flush()
+while True:
+    try:
+        payload, client = sock.recvfrom(4096)
+    except OSError:
+        continue
+    if len(payload) >= 12:
+        threading.Thread(target=handle, args=(payload, client), daemon=True).start()
+EOF
+    DNS_FWD_CHANGED="$WRITE_CHANGED"
+}
+
+write_dns_units() {
+    local addr
+    addr="$(dns_forwarder_addr)"
+    atomic_write "$DNS_ADDR_UNIT" 0644 <<EOF
+# Managed by deploy-tsubasa-stream.sh - do not edit by hand.
+[Unit]
+Description=Tsubasa stream DNS forwarder address ($addr on $TUN_IF)
+After=tsubasa-stream.service
+BindsTo=tsubasa-stream.service
+PartOf=tsubasa-stream.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/sbin/ip addr replace $addr/32 dev $TUN_IF
+ExecStop=-/sbin/ip addr del $addr/32 dev $TUN_IF
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    DNS_ADDR_UNIT_CHANGED="$WRITE_CHANGED"
+    atomic_write "$DNS_UNIT" 0644 <<EOF
+# Managed by deploy-tsubasa-stream.sh - do not edit by hand.
+[Unit]
+Description=Tsubasa stream DNS forwarder (plain UDP 53 on $addr, no DoT)
+Documentation=file://$DNS_FORWARDER
+After=tsubasa-stream-dns-addr.service
+Requires=tsubasa-stream-dns-addr.service
+PartOf=tsubasa-stream.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 $DNS_FORWARDER
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    DNS_UNIT_CHANGED="$WRITE_CHANGED"
+}
+
 write_sysctl_conf() {
     atomic_write "$SYSCTL_FILE" 0644 <<EOF
 # Managed by deploy-tsubasa-stream.sh - IPv4 forwarding for tsubasa-stream clients.
@@ -1528,6 +1644,36 @@ start_or_update_firewall() {
     fi
 }
 
+start_or_update_dns() {
+    # The address oneshot runs first: the forwarder binds that address.
+    local addr_unit="tsubasa-stream-dns-addr.service" unit="tsubasa-stream-dns.service"
+    if systemctl is-active --quiet "$addr_unit"; then
+        if ((DNS_ADDR_UNIT_CHANGED)); then
+            tx_record restarted "$addr_unit"
+            systemctl restart "$addr_unit" >/dev/null 2>&1 || die "failed to restart $addr_unit"
+        fi
+    else
+        tx_record started "$addr_unit"
+        systemctl start "$addr_unit" >/dev/null 2>&1 || die "failed to start $addr_unit"
+    fi
+    if systemctl is-active --quiet "$unit"; then
+        if ((DNS_UNIT_CHANGED || DNS_FWD_CHANGED)); then
+            tx_record restarted "$unit"
+            systemctl restart "$unit" >/dev/null 2>&1 || die "failed to restart $unit"
+        fi
+    else
+        tx_record started "$unit"
+        systemctl start "$unit" >/dev/null 2>&1 || die "failed to start $unit"
+    fi
+    local u
+    for u in "$addr_unit" "$unit"; do
+        if ! systemctl is-enabled --quiet "$u" 2>/dev/null; then
+            tx_record enabled "$u"
+            systemctl enable "$u" >/dev/null 2>&1 || die "failed to enable $u"
+        fi
+    done
+}
+
 start_or_update_service() {
     local unit="tsubasa-stream.service"
     if systemctl is-active --quiet "$unit"; then
@@ -1587,6 +1733,29 @@ run_checks() {
     file_mode_is() { [[ "$(stat -c '%a' -- "$1" 2>/dev/null)" == "$2" ]]; }
     file_owned_by_root() { [[ "$(stat -c '%u' -- "$1" 2>/dev/null)" == "0" ]]; }
     ip_forward_is_one() { [[ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" == "1" ]]; }
+    dns_units_ok() {
+        file_has_marker "$DNS_UNIT" && file_has_marker "$DNS_ADDR_UNIT" &&
+            grep -qF -- "ExecStart=/usr/bin/python3 $DNS_FORWARDER" "$DNS_UNIT" &&
+            grep -qF -- "ip addr replace $(dns_forwarder_addr)/32 dev $TUN_IF" "$DNS_ADDR_UNIT"
+    }
+    dns_forwarder_answers() {
+        python3 - "$(dns_forwarder_addr)" <<'PY'
+import socket, struct, sys
+srv = sys.argv[1]
+hdr = struct.pack(">HHHHHH", 0x4b1d, 0x0100, 1, 0, 0, 0)
+qn = b"".join(bytes([len(p)]) + p.encode() for p in "example.com".split(".")) + b"\x00" + struct.pack(">HH", 1, 1)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(4)
+s.sendto(hdr + qn, (srv, 53))
+data, _ = s.recvfrom(4096)
+flags = struct.unpack(">H", data[2:4])[0]
+ancount = struct.unpack(">H", data[6:8])[0]
+sys.exit(0 if (flags & 0x8000) and (flags & 0xF) == 0 and ancount >= 1 else 1)
+PY
+    }
+    dns_no_dot() {
+        ! timeout 3 bash -c "exec 3<>/dev/tcp/$(dns_forwarder_addr)/853" 2>/dev/null
+    }
     tun_interface_ok() {
         ip -4 -o addr show dev "$TUN_IF" 2>/dev/null | grep -q "inet ${SERVER_TUN_ADDR} "
     }
@@ -1671,6 +1840,11 @@ run_checks() {
     printf '[tsubasa-stream] %s\n' "$label" >&2
     check_wait "tsubasa-stream.service active" systemctl is-active --quiet tsubasa-stream.service
     check_wait "tsubasa-stream-firewall.service active" systemctl is-active --quiet tsubasa-stream-firewall.service
+    check_wait "tsubasa-stream-dns.service active" systemctl is-active --quiet tsubasa-stream-dns.service
+    check "DNS forwarder units are ours" dns_units_ok
+    check_wait "DNS forwarder listens on $(dns_forwarder_addr):53" port_listening udp 53
+    check "DNS forwarder answers a plain UDP 53 query" dns_forwarder_answers
+    check "DNS forwarder serves no DoT on 853" dns_no_dot
     check "service unit is ours and starts the pinned binary with expected flags" unit_exec_ok
     check "service unit has TUN capabilities and does not own kernel forwarding" unit_hardening_ok
     check "service unit contains no shared-password source" no_shared_password_in_unit
@@ -1749,6 +1923,7 @@ print_install_plan() {
         log "dry-run: would keep existing device(s) and passwords"
     fi
     log "dry-run: would enable/start tsubasa-stream.service and tsubasa-stream-firewall.service"
+    log "dry-run: would install and start the tunnel DNS forwarder ($DNS_FORWARDER on $(dns_forwarder_addr):53, plain UDP only; the Android app's system resolver)"
     log "dry-run: would write client TOML and QR PNG files to $OUT_DIR (0700, files 0600):"
     if [[ -f "$DEVICE_DIR/${OPT_DEVICE:-phone-01}" ]] || [[ "$(device_count)" -gt 0 ]]; then
         while IFS= read -r action; do
@@ -1845,6 +2020,8 @@ run_install() {
     write_nft_rules
     write_firewall_unit
     write_tsubasa_unit
+    write_dns_forwarder
+    write_dns_units
     atomic_write "$STATE_FILE" 0600 <<<"$(render_state)"
 
     # Enable IPv4 forwarding (live) and journal the previous value if changed.
@@ -1858,6 +2035,7 @@ run_install() {
     systemctl daemon-reload >/dev/null 2>&1 || die "systemctl daemon-reload failed"
     start_or_update_firewall
     start_or_update_service
+    start_or_update_dns
 
     # Generate client configs/QR only after the server is verified; any failure
     # here rolls the whole operation back.
@@ -2089,9 +2267,10 @@ cmd_new_device() {
 cmd_uninstall() {
     (($# == 0)) || usage_error "uninstall takes no arguments"
     require_root
-    local own_tsubasa=0 own_fw=0 own_sysctl=0 own_nft=0 own_state=0 found=0
+    local own_tsubasa=0 own_fw=0 own_sysctl=0 own_nft=0 own_state=0 own_dns=0 found=0
     file_has_marker "$TSUBASA_UNIT" && { own_tsubasa=1; found=1; }
     file_has_marker "$FIREWALL_UNIT" && { own_fw=1; found=1; }
+    file_has_marker "$DNS_UNIT" && { own_dns=1; found=1; }
     file_has_marker "$SYSCTL_FILE" && { own_sysctl=1; found=1; }
     file_has_marker "$NFT_FILE" && { own_nft=1; found=1; }
     state_is_ours && { own_state=1; found=1; }
@@ -2104,6 +2283,7 @@ cmd_uninstall() {
         fi
         ((own_tsubasa)) && log "dry-run: would disable --now tsubasa-stream.service and remove $TSUBASA_UNIT"
         ((own_fw)) && log "dry-run: would disable --now tsubasa-stream-firewall.service and remove $FIREWALL_UNIT"
+        ((own_dns)) && log "dry-run: would disable --now the DNS forwarder units and remove $DNS_UNIT, $DNS_ADDR_UNIT, $DNS_FORWARDER"
         if ((own_nft || own_state)); then
             log "dry-run: would delete only nft table $NFT_FAMILY $NFT_TABLE if it exists, and remove $NFT_FILE"
         fi
@@ -2163,6 +2343,14 @@ cmd_uninstall() {
         systemctl disable --now tsubasa-stream-firewall.service >/dev/null 2>&1 || true
     elif [[ -e "$FIREWALL_UNIT" ]]; then
         warn "left tsubasa-stream-firewall.service untouched (unit file has no marker from this script)"
+    fi
+    if ((own_dns)); then
+        systemctl disable --now tsubasa-stream-dns.service >/dev/null 2>&1 || true
+        systemctl disable --now tsubasa-stream-dns-addr.service >/dev/null 2>&1 || true
+        rm -f -- "$DNS_UNIT" "$DNS_ADDR_UNIT" "$DNS_FORWARDER"
+        log "removed the DNS forwarder units and $DNS_FORWARDER"
+    elif [[ -e "$DNS_UNIT" || -e "$DNS_ADDR_UNIT" ]]; then
+        warn "left the DNS forwarder units untouched (no marker from this script)"
     fi
 
     # Our nft table only. The firewall unit's ExecStop normally removed it; this

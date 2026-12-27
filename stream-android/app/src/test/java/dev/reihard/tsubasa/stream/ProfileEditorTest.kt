@@ -27,10 +27,18 @@ class ProfileEditorTest {
         assertNull(checkProfile("""
             $tun
             nodes = ["tsubasa://pw@192.0.2.1:15300#home"]
-            [route]
-            split = "client"
+            [streams]
+            tcp = true
         """.trimIndent()))
         assertNull(checkProfile("$tun\nserver = [\"192.0.2.1:15300\"]\npassword = key"))
+    }
+
+    @Test fun rejectsLegacyRoutingTablesInsteadOfMigrating() {
+        // Client and server upgrade together: a profile that still carries a
+        // server-side [route]/[names] table is refused with a fixed message.
+        assertEquals(RouteToml.MESSAGE_LEGACY_TABLE, checkProfile("$client\n[route]\nsplit = \"client\""))
+        assertEquals(RouteToml.MESSAGE_LEGACY_TABLE, checkProfile("$client\n[names]\nenabled = false"))
+        assertNull(checkProfile("$client\n[fec]\nenabled = true\n[obfs]\nenabled = true"))
     }
 
     @Test fun catchesIncompleteEditsBeforeSaving() {

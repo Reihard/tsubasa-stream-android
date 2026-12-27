@@ -34,7 +34,7 @@ enabled = true
 enabled = true
 """
 
-private data class LoadedProfile(val profile: String, val prefs: RoutePrefs, val notice: String?)
+private data class LoadedProfile(val profile: String, val prefs: RoutePrefs)
 
 /** How the current enrollment preview was opened. Never persisted or saved. */
 enum class PreviewSource { SCANNER, CLIPBOARD }
@@ -109,57 +109,22 @@ class ProfileEditor(private val app: Application) : AndroidViewModel(app) {
     var routePrefs by mutableStateOf(RoutePrefs())
         private set
 
-    /** Migration notice for the dashboard; fixed text, never contains credentials. */
-    var routeNotice by mutableStateOf<String?>(null)
-        private set
-
     init {
         transfer("无法读取本机配置，请重新导入。") {
-            val loaded = withContext(Dispatchers.IO) { loadAndMigrate() }
+            val loaded = withContext(Dispatchers.IO) { load() }
             profile = loaded.profile
             routePrefs = loaded.prefs
-            routeNotice = loaded.notice
         }
     }
 
-    /**
-     * A stored profile from before routing moved into the App still has [route]
-     * and/or [names]. Move both into custom preferences verbatim, then rewrite the
-     * profile without them. Preferences are written first: a crash in between
-     * simply repeats the migration on the next launch instead of losing the old
-     * policy.
-     */
-    private fun loadAndMigrate(): LoadedProfile {
+    private fun load(): LoadedProfile {
         val stored = ProfileStore.load(app).orEmpty()
         val prefs = try {
             RouteStore.load(app)
         } catch (_: Exception) {
             RoutePrefs()
         }
-        if (stored.isBlank()) return LoadedProfile(stored, prefs, null)
-        val split = try {
-            RouteToml.split(stored)
-        } catch (_: RouteConfigException) {
-            // Invalid TOML (for example duplicate [route] tables) is left untouched;
-            // the core will report it and the user can still edit the profile.
-            return LoadedProfile(stored, prefs, null)
-        }
-        val legacyRoute = split.route
-        val legacyNames = split.names
-        if (legacyRoute == null && legacyNames == null) return LoadedProfile(stored, prefs, null)
-        val migrated = prefs.copy(
-            mode = RouteMode.CUSTOM,
-            rules = emptyList(),
-            direct = emptyList(),
-            customDomesticCn = false,
-            legacyRoute = legacyRoute,
-            legacyNames = legacyNames,
-        )
-        RouteStore.save(app, migrated)
-        val connection = split.connection.trimEnd()
-        val storedProfile = if (connection.isEmpty()) connection else "$connection\n"
-        ProfileStore.save(app, storedProfile)
-        return LoadedProfile(storedProfile, migrated, RouteToml.MESSAGE_MIGRATED)
+        return LoadedProfile(stored, prefs)
     }
 
     fun edit(text: String? = profile.ifBlank { EXAMPLE }) {
@@ -194,7 +159,7 @@ class ProfileEditor(private val app: Application) : AndroidViewModel(app) {
         return phase == Phase.IDLE || phase == Phase.ERROR
     }
 
-    /** Switch the global / CN-direct / custom preset. Refused while a session exists. */
+    /** Switch between the global and CN-direct presets. Refused while a session exists. */
     fun setRouteMode(mode: RouteMode) {
         if (busy) return
         if (!routeEditable()) {
@@ -208,10 +173,9 @@ class ProfileEditor(private val app: Application) : AndroidViewModel(app) {
     /**
      * Validate and persist the editable custom rules. Returns a fixed error message
      * for the dialog, or null once the write has been accepted (the write itself
-     * reports failures through [problem]). Saving replaces a preserved legacy
-     * [route] only after the user explicitly chose to edit it.
+     * reports failures through [problem]).
      */
-    fun saveCustomRoute(rulesText: String, directText: String, domesticCn: Boolean): String? {
+    fun saveCustomRoute(rulesText: String, directText: String): String? {
         if (busy) return "请稍候，正在保存设置。"
         if (!routeEditable()) return "连接期间不能修改分流规则，请先断开连接。"
         val rules = try {
@@ -224,9 +188,7 @@ class ProfileEditor(private val app: Application) : AndroidViewModel(app) {
         } catch (e: RouteConfigException) {
             return e.message ?: "直连 CIDR 无效。"
         }
-        // Replacing a preserved legacy [route]/[names] is explicit: the editable
-        // rules replace both tables (the generated policy enables the name desk).
-        val next = RoutePolicy.customPrefs(rules, direct, domesticCn)
+        val next = routePrefs.copy(rules = rules, direct = direct)
         try {
             RoutePolicy.renderPolicy(next)
         } catch (e: RouteConfigException) {
@@ -237,9 +199,25 @@ class ProfileEditor(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Final TOML handed to Yamabiko: the saved connection profile (never contains
-     * [route]/[names] after migration) plus the routing tables generated for the
-     * current mode.
+     * Choose where the Android system is told to send its DNS questions in list
+     * mode (see [DirectList.systemDns]). Refused while a session exists. A
+     * custom address must be an IPv4 literal; the fixed error is returned for
+     * the dialog and nothing is written then.
+     */
+    fun setResolver(mode: ResolverMode, address: String): String? {
+        if (busy) return "请稍候，正在保存设置。"
+        if (!routeEditable()) return "连接期间不能修改 DNS 入口，请先断开连接。"
+        val cleaned = address.trim()
+        if (mode == ResolverMode.CUSTOM && !DirectList.isIpv4Literal(cleaned)) return DirectList.MESSAGE_RESOLVER_INVALID
+        val next = routePrefs.copy(resolver = mode, resolverAddress = if (mode == ResolverMode.CUSTOM) cleaned else "")
+        if (next == routePrefs) return null
+        applyRoutePrefs(next)
+        return null
+    }
+
+    /**
+     * Final TOML handed to Yamabiko: the saved connection profile plus the routing
+     * tables generated for the current mode.
      */
     fun mergedConfig(): String = RouteToml.merge(profile, routePrefs)
 
@@ -247,55 +225,18 @@ class ProfileEditor(private val app: Application) : AndroidViewModel(app) {
         transfer("无法保存分流设置，请检查设备存储空间后重试。") {
             withContext(Dispatchers.IO) { RouteStore.save(app, next) }
             routePrefs = next
-            routeNotice = null
         }
     }
 
     fun save(clear: Boolean = false) {
         val text = if (clear) "" else (draft ?: return).removePrefix("\uFEFF")
-        var migrated: RoutePrefs? = null
-        var stored = text
         if (!clear) {
             problem = checkProfile(text)
             if (problem != null) return
-            val split = try {
-                RouteToml.split(text)
-            } catch (e: RouteConfigException) {
-                problem = e.message ?: "无法读取配置中的 [route]。"
-                return
-            }
-            if (split.route != null || split.names != null) {
-                // A saved/imported profile may still carry legacy routing tables
-                // (old server enrollment or hand-edited TOML). Preserve them as custom.
-                migrated = routePrefs.copy(
-                    mode = RouteMode.CUSTOM,
-                    rules = emptyList(),
-                    direct = emptyList(),
-                    customDomesticCn = false,
-                    legacyRoute = split.route,
-                    legacyNames = split.names,
-                )
-                val connection = split.connection.trimEnd()
-                stored = if (connection.isEmpty()) connection else "$connection\n"
-            }
         }
-        val newProfile = stored
-        val newPrefs = migrated
         transfer("保存失败，请检查设备存储空间后重试。") {
-            withContext(Dispatchers.IO) {
-                if (newPrefs != null) {
-                    // Persist the preserved policy before removing it from the profile.
-                    RouteStore.save(app, newPrefs)
-                    ProfileStore.save(app, newProfile)
-                } else {
-                    ProfileStore.save(app, newProfile)
-                }
-            }
-            if (newPrefs != null) {
-                routePrefs = newPrefs
-                routeNotice = RouteToml.MESSAGE_MIGRATED
-            }
-            profile = newProfile
+            withContext(Dispatchers.IO) { ProfileStore.save(app, text) }
+            profile = text
             VpnSession.clearError()
             edit(null)
         }
@@ -337,6 +278,7 @@ internal fun readProfile(input: InputStream): String {
 internal fun checkProfile(text: String): String? {
     if (text.encodeToByteArray().size > MAX_SIZE) return "配置文件不能超过 256 KiB。"
     if ('\u0000' in text) return "配置中包含无效字符。"
+    if (RouteToml.hasLegacyTable(text)) return RouteToml.MESSAGE_LEGACY_TABLE
     val root = text.lineSequence().map { it.trim() }.takeWhile { !it.startsWith('[') }
         .filter { !it.startsWith('#') && '=' in it }
         .associate { it.substringBefore('=').trim() to it.substringAfter('=').trim() }

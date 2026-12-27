@@ -7,44 +7,71 @@ import java.net.URI
  * TOML only carries connection settings (password, exits, tun-addr, transport,
  * FEC/obfs/streams); [RoutePolicy.renderRoute] produces the [route] section
  * that is merged in at connect time.
+ *
+ * Exclave-style policy: user rules come first, then the bundled foreign domain
+ * list (proxy) and the bundled China domain list (direct); the core's China-IP
+ * table is the IP fallback and unmatched -> proxy. The App owns the policy, the
+ * core only executes it. [RoutePolicy.renderNames] enables the names desk for CN
+ * direct; global mode keeps it off.
  */
 enum class RouteMode(val wire: String) {
     /** All IPv4 traffic goes through the tunnel. */
     GLOBAL("global"),
 
-    /** Networks registered in China go direct, everything else through the tunnel. */
-    CN_DIRECT("cn"),
-
-    /** User-authored Yamabiko name rules and extra direct IPv4 CIDRs. */
-    CUSTOM("custom");
+    /**
+     * The bundled China domain list goes direct, the core's China-IP table is
+     * the IP fallback, and everything else goes through the tunnel. User rules
+     * and extra direct IPv4 CIDRs are layered on top of the bundled lists.
+     */
+    CN_DIRECT("cn");
 
     companion object {
-        fun fromWire(value: String): RouteMode? = entries.firstOrNull { it.wire == value }
+        fun fromWire(v: String): RouteMode? = entries.firstOrNull { it.wire == v }
     }
 }
 
 /**
- * Persistent routing preferences. [legacyRoute] / [legacyNames] are the verbatim
- * [route] / [names] sections of a pre-profile-policy enrollment: they are emitted
- * unchanged while the user has not replaced them from the custom rule editor, so
- * an old policy is never silently dropped or reinterpreted. [rules] and [direct]
- * are the editable custom lists; they are used only when no legacy section is
- * preserved.
+ * Persistent routing preferences. [rules] are user rules ("kind,value,way")
+ * and [direct] are user IPv4 CIDRs; in CN direct mode they are emitted ahead of
+ * the bundled lists so a user rule can override a list entry. [resolver] and
+ * [resolverAddress] choose the DNS address the App hands the Android system in
+ * list mode (see [DirectList.systemDns]).
  */
 data class RoutePrefs(
     val mode: RouteMode = RouteMode.CN_DIRECT,
-    val rules: List<String> = emptyList(),
-    val direct: List<String> = emptyList(),
-    val customDomesticCn: Boolean = false,
-    val legacyRoute: String? = null,
-    val legacyNames: String? = null,
+    val rules: List<String> = emptyList(),      // user rules, each "kind,value,way"
+    val direct: List<String> = emptyList(),     // user IPv4 CIDRs
+    val resolver: ResolverMode = ResolverMode.TUNNEL,
+    val resolverAddress: String = "",
 )
+
+/**
+ * Which DNS address the App hands the Android system in list mode (CN direct
+ * with the bundled lists). The core's own `dns` line is never changed; this only
+ * decides where the system's plain questions are sent so the names desk can read
+ * them — see [DirectList.systemDns].
+ */
+enum class ResolverMode(val wire: String) {
+    /**
+     * The forwarder on the exit server, bound to the tunnel network
+     * ([DirectList.TUNNEL_DNS]). Questions travel inside the tunnel — no on-path
+     * poisoning, no DoT — and are answered from the exit's own clean vantage point.
+     */
+    TUNNEL("tunnel"),
+
+    /** An address the user runs, or a public resolver that serves no DoT on 853. */
+    CUSTOM("custom");
+
+    companion object {
+        fun fromWire(v: String?): ResolverMode? = entries.firstOrNull { it.wire == v }
+    }
+}
 
 /** A user-facing routing problem. Messages are fixed and never echo secrets. */
 class RouteConfigException(message: String) : IllegalArgumentException(message)
 
 /**
- * Validation and TOML rendering for the custom rule editor. It is deliberately
+ * Validation and TOML rendering for the routing policy editor. It is deliberately
  * stricter than Yamabiko's parser: the App only emits the subset it can validate
  * exactly, so a malformed or injected value can never reach the TOML document.
  */
@@ -221,45 +248,44 @@ internal object RoutePolicy {
     }
 
     /**
-     * Render the complete [route] section for the selected mode. The two preset
-     * modes always force split="client" and ipv6="block". Custom mode emits the
-     * legacy section verbatim when one is still preserved; otherwise it builds a
-     * section from validated rules/direct and the optional domestic="cn" choice.
+     * Render the complete [route] section for the selected mode. Both modes
+     * always force split="client" and ipv6="block". CN direct always references
+     * the bundled lists ([DirectList.proxyRuleLine] and [DirectList.ruleLine]);
+     * their relative paths are resolved against the state directory, so the list
+     * files must be installed before the core starts. User rules, when present,
+     * are emitted ahead of the bundled lists (see [renderCnDirect]).
      */
     fun renderRoute(prefs: RoutePrefs): String {
         val body = when (prefs.mode) {
             RouteMode.GLOBAL -> "[route]\ndomestic = \"none\"\nsplit = \"client\"\nipv6 = \"block\"\n"
-            RouteMode.CN_DIRECT -> "[route]\ndomestic = \"cn\"\nsplit = \"client\"\nipv6 = \"block\"\n"
-            RouteMode.CUSTOM -> renderCustom(prefs)
+            RouteMode.CN_DIRECT -> renderCnDirect(prefs)
         }
         if (body.encodeToByteArray().size > MAX_ROUTE_BYTES) throw RouteConfigException(MESSAGE_TOO_LONG)
         return body
     }
 
-    private fun renderCustom(prefs: RoutePrefs): String {
-        val legacy = prefs.legacyRoute
-        if (legacy != null) {
-            val body = legacy.trim()
-            if (!body.startsWith("[route]") || '\u0000' in body) {
-                throw RouteConfigException(RouteToml.MESSAGE_LEGACY_MISSING)
-            }
-            return body + "\n"
-        }
+    /**
+     * CN direct: `domestic = "cn"` plus the bundled lists, with the user's rules
+     * and extra direct CIDRs layered on top.
+     */
+    private fun renderCnDirect(prefs: RoutePrefs): String {
         if (prefs.rules.size > MAX_RULES) throw RouteConfigException(MESSAGE_TOO_MANY_RULES)
         if (prefs.direct.size > MAX_DIRECT) throw RouteConfigException(MESSAGE_TOO_MANY_DIRECT)
         // Re-validate: persisted values must never be able to inject TOML.
         val rules = prefs.rules.map { normalizeRule(it) }.distinct()
         val direct = prefs.direct.map { normalizeDirect(it) }.distinct()
         val sb = StringBuilder()
-        sb.append("[route]\n")
-        sb.append("domestic = \"").append(if (prefs.customDomesticCn) "cn" else "none").append("\"\n")
-        sb.append("split = \"client\"\n")
-        sb.append("ipv6 = \"block\"\n")
-        if (rules.isNotEmpty()) {
-            sb.append("rules = [\n")
-            for (rule in rules) sb.append("  \"").append(rule).append("\",\n")
-            sb.append("]\n")
-        }
+        sb.append("[route]\ndomestic = \"cn\"\nsplit = \"client\"\nipv6 = \"block\"\n")
+        sb.append("rules = [\n")
+        // User rules come first: the core picks the longest matching suffix and,
+        // at equal length, the rule written first wins. A user rule that corrects
+        // a bundled list entry of the same suffix length must therefore precede
+        // the list lines. The proxy list stays ahead of the direct list so a
+        // foreign name is never judged domestic where both lists could match.
+        for (rule in rules) sb.append("  \"").append(rule).append("\",\n")
+        sb.append("  \"").append(DirectList.proxyRuleLine()).append("\",\n")
+        sb.append("  \"").append(DirectList.ruleLine()).append("\",\n")
+        sb.append("]\n")
         if (direct.isNotEmpty()) {
             sb.append("direct = [\n")
             for (cidr in direct) sb.append("  \"").append(cidr).append("\",\n")
@@ -269,91 +295,65 @@ internal object RoutePolicy {
     }
 
     /**
-     * The `[names]` table that makes Yamabiko's name desk apply `route.rules` and
-     * sort unlisted names by probe. A legacy `[names]` (typically the old server's
-     * `enabled = false`) is emitted verbatim while the legacy policy is preserved;
-     * every App-generated policy explicitly enables the desk, otherwise custom
-     * name rules would be silently ignored.
+     * The `[names]` table that tells Yamabiko's names desk how to classify names.
+     *
+     * - GLOBAL: desk off; all traffic goes through the tunnel and there is no
+     *   probe delay on the first DNS resolution of each domain.
+     * - CN_DIRECT: desk on. The bundled lists decide the names they cover before
+     *   the probe is ever consulted; names they do not cover keep the core's
+     *   default `auto` probe, asked from inside the tunnel.
      */
-    fun renderNames(prefs: RoutePrefs): String {
-        val legacy = prefs.legacyNames
-        if (prefs.mode == RouteMode.CUSTOM && legacy != null) {
-            val body = legacy.trim()
-            if (!body.startsWith("[names]") || '\u0000' in body) {
-                throw RouteConfigException(RouteToml.MESSAGE_LEGACY_NAMES_MISSING)
-            }
-            return body + "\n"
-        }
-        return "[names]\nenabled = true\n"
+    fun renderNames(prefs: RoutePrefs): String = when (prefs.mode) {
+        RouteMode.GLOBAL -> "[names]\nenabled = false\n"
+        RouteMode.CN_DIRECT -> "[names]\nenabled = true\n"
     }
 
     /** The complete routing block merged into the connection profile: [route] + [names]. */
     fun renderPolicy(prefs: RoutePrefs): String = renderRoute(prefs) + "\n" + renderNames(prefs)
-
-    /**
-     * Preferences after the user explicitly saves editable custom rules. Any
-     * preserved legacy tables are replaced, never kept alongside the new rules.
-     */
-    fun customPrefs(rules: List<String>, direct: List<String>, domesticCn: Boolean): RoutePrefs =
-        RoutePrefs(mode = RouteMode.CUSTOM, rules = rules, direct = direct, customDomesticCn = domesticCn)
 }
 
 /**
  * Pure TOML plumbing between the connection profile and the App-owned routing
  * policy. It never parses the whole document: it only recognises top-level
- * `[route]` and `[names]` table headers (outside arrays and multi-line strings),
- * keeps those sections verbatim for legacy migration and removes them before
- * merging.
+ * `[route]` and `[names]` table headers (outside arrays and multi-line strings).
+ * Server-generated profiles must not contain those tables; a profile that still
+ * carries one is rejected as an old server's output.
  */
 internal object RouteToml {
     const val MAX_MERGED_BYTES = 256 * 1024
 
-    const val MESSAGE_LEGACY_MISSING = "旧配置中的 [route] 已损坏，无法按原样保留。请在“编辑自定义规则”中重新填写。"
-    const val MESSAGE_LEGACY_NAMES_MISSING = "旧配置中的 [names] 已损坏，无法按原样保留。请在“编辑自定义规则”中重新填写。"
-    const val MESSAGE_DUPLICATE_ROUTE = "配置中包含多个 [route] 表，无法迁移；请只保留一个 [route]。"
-    const val MESSAGE_DUPLICATE_NAMES = "配置中包含多个 [names] 表，无法迁移；请只保留一个 [names]。"
+    const val MESSAGE_LEGACY_TABLE = "该配置包含旧版服务端的 [route]/[names] 表，请升级服务端后重新生成配置。"
     const val MESSAGE_MERGED_TOO_LONG = "合并分流规则后的配置超过 256 KiB 上限，请减少规则或配置内容。"
-    const val MESSAGE_MIGRATED = "旧配置中的路由表（[route]/[names]）已迁移为“自定义规则”并原样保留；可在首页查看或切换分流模式。"
+
+    /** True when [profile] has a top-level `[route]` or `[names]` table header. */
+    fun hasLegacyTable(profile: String): Boolean =
+        topLevelTableNames(profile).any { it == "route" || it == "names" }
 
     /**
-     * [connection] keeps every non-routing line verbatim; [route] and [names] are
-     * the legacy routing sections, or null when the profile has no such table.
+     * Connection profile + the `[route]` and `[names]` for the current policy.
+     * A profile that still carries a `[route]` or `[names]` table is an old
+     * server-generated profile and is rejected: routing policy belongs to the App.
      */
-    data class Split(val connection: String, val route: String?, val names: String? = null)
-
-    data class Migration(val profile: String, val prefs: RoutePrefs, val migrated: Boolean)
-
-    /** True when the profile contains a migratable `[route]` table. */
-    fun hasRoute(profile: String): Boolean = try {
-        split(profile).route != null
-    } catch (_: RouteConfigException) {
-        false
+    fun merge(profile: String, prefs: RoutePrefs): String {
+        if (hasLegacyTable(profile)) throw RouteConfigException(MESSAGE_LEGACY_TABLE)
+        val connection = profile.trimEnd()
+        val policy = RoutePolicy.renderPolicy(prefs).trimEnd()
+        val merged = if (connection.isEmpty()) "$policy\n" else "$connection\n\n$policy\n"
+        if (merged.encodeToByteArray().size > MAX_MERGED_BYTES) {
+            throw RouteConfigException(MESSAGE_MERGED_TOO_LONG)
+        }
+        return merged
     }
 
-    /** True when the profile carries a legacy [route] or [names] table to migrate. */
-    fun hasLegacyRouting(profile: String): Boolean = try {
-        val split = split(profile)
-        split.route != null || split.names != null
-    } catch (_: RouteConfigException) {
-        false
-    }
-
-    fun split(profile: String): Split {
-        val lines = profile.split("\n")
-        val connection = StringBuilder()
-        val captured = LinkedHashMap<String, String>()
-        val current = StringBuilder()
-        var capturing: String? = null
+    /**
+     * Every top-level table header in [profile], outside arrays and multi-line
+     * strings. Duplicates are reported as they appear: callers only check
+     * presence, so a duplicated legacy table is simply detected, not rejected.
+     */
+    private fun topLevelTableNames(profile: String): List<String> {
+        val headers = ArrayList<String>()
         var multiline = '\u0000'
         var arrayDepth = 0
-
-        fun finishCapture() {
-            val name = capturing ?: return
-            val body = current.toString().trimEnd()
-            if (body.isNotEmpty()) captured[name] = body
-            current.setLength(0)
-            capturing = null
-        }
 
         fun advance(line: String) {
             var i = 0
@@ -432,79 +432,19 @@ internal object RouteToml {
             }
         }
 
-        for ((index, raw) in lines.withIndex()) {
+        for (raw in profile.split("\n")) {
             val line = raw.removeSuffix("\r")
             val topLevel = multiline == '\u0000' && arrayDepth == 0
             val header = if (topLevel) tableName(line.trimStart()) else null
             if (header != null) {
-                if (header == "route" || header == "names") {
-                    if (capturing == header || captured.containsKey(header)) {
-                        throw RouteConfigException(
-                            if (header == "route") MESSAGE_DUPLICATE_ROUTE else MESSAGE_DUPLICATE_NAMES
-                        )
-                    }
-                    finishCapture()
-                    capturing = header
-                    current.append('[').append(header).append(']')
-                    if (index != lines.lastIndex) current.append('\n')
-                } else {
-                    finishCapture()
-                    connection.append(raw)
-                    if (index != lines.lastIndex) connection.append('\n')
-                }
+                headers.add(header)
                 multiline = '\u0000'
                 arrayDepth = 0
                 continue
             }
-            if (capturing != null) {
-                current.append(line.trimEnd())
-                if (index != lines.lastIndex) current.append('\n')
-            } else {
-                connection.append(raw)
-                if (index != lines.lastIndex) connection.append('\n')
-            }
             advance(line)
         }
-        finishCapture()
-        return Split(connection.toString(), captured["route"], captured["names"])
-    }
-
-    /**
-     * Move legacy `[route]` / `[names]` tables out of the connection profile into
-     * [RoutePrefs] as custom rules. The connection text keeps every other line;
-     * the legacy sections are preserved verbatim and are emitted again by [merge].
-     */
-    fun migrate(profile: String, prefs: RoutePrefs): Migration {
-        if (profile.isBlank()) return Migration(profile, prefs, false)
-        val split = split(profile)
-        val route = split.route
-        val names = split.names
-        if (route == null && names == null) return Migration(profile, prefs, false)
-        val next = prefs.copy(
-            mode = RouteMode.CUSTOM,
-            rules = emptyList(),
-            direct = emptyList(),
-            customDomesticCn = false,
-            legacyRoute = route,
-            legacyNames = names,
-        )
-        val connection = split.connection.trimEnd()
-        return Migration(if (connection.isEmpty()) connection else "$connection\n", next, true)
-    }
-
-    /**
-     * Connection profile + the `[route]` and `[names]` for the current policy. Any
-     * `[route]` / `[names]` still present in [profile] is removed first so the
-     * merged TOML always has exactly one of each.
-     */
-    fun merge(profile: String, prefs: RoutePrefs): String {
-        val connection = split(profile).connection.trimEnd()
-        val policy = RoutePolicy.renderPolicy(prefs).trimEnd()
-        val merged = if (connection.isEmpty()) "$policy\n" else "$connection\n\n$policy\n"
-        if (merged.encodeToByteArray().size > MAX_MERGED_BYTES) {
-            throw RouteConfigException(MESSAGE_MERGED_TOO_LONG)
-        }
-        return merged
+        return headers
     }
 
     /** Table name of a top-level TOML header line, or null when the line is not a header. */

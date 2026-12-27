@@ -2,7 +2,7 @@
 #
 # 这是流模式 APK 的版本组合唯一来源：.github/workflows/stream-android.yml 用
 # python3 tomllib 读取本文件；scripts/build-stream-apk.sh 目前自带同样的常量。
-# 升级任何一项都必须同时改本文件、脚本常量与 README.md / docs/guide/server-deploy.md，
+# 升级任何一项都必须同时改本文件、脚本常量与 docs/guide/stream-release.md，
 # 并重新跑完 CI。CI 不自动跟随上游新版本（无 schedule、无 latest 解析）。
 #
 # 核心 AAR 策略（Lead 2026-12-24 决定）：
@@ -45,18 +45,18 @@ port_tree = "stream-android"
 # 正式包名；debug 包使用 .debug 后缀，可与正式包共存。
 package = "dev.reihard.tsubasa.stream"
 debug_package = "dev.reihard.tsubasa.stream.debug"
-# versionName = "<version_name_prefix>-<versionCode>"，例如 312.25-100000。
+# versionName = "<version_name_prefix>-<versionCode>"，例如 312.25-100001。
 version_name_prefix = "313.05"
 abi = "arm64-v8a"
 min_sdk = 26
 target_sdk = 35
 compile_sdk = 35
-# 版本号下限与默认值。正式发布必须单调递增；100000 是首个基线。
+# 版本号下限与默认值。正式发布必须单调递增；100001 是首个基线。
 version_code_min = 100000
-version_code_default = 100000
+version_code_default = 100001
 
 [toolchain]
-# 与 docs/guide/server-deploy.md 和本地已验证构建保持一致；只在经过测试后升级。
+# 与 docs/design/stream-mvp-plan.md 和本地已验证构建保持一致；只在经过测试后升级。
 runner = "ubuntu-24.04"
 jdk = "17"
 jdk_distribution = "temurin"
@@ -108,7 +108,7 @@ name_prefix = "tsubasa-stream"
 metadata = ["SHA256SUMS", "build-info.json", "build-info.md"]
 
 [release]
-# 发布 tag 形如 stream-v312.25-100000；push 该 tag（或在 tag 上 dispatch 且勾选 publish）时：
+# 发布 tag 形如 stream-v312.25-100001；push 该 tag（或在 tag 上 dispatch 且勾选 publish）时：
 # 先由 prepare 校验 tag commit 是默认分支祖先、versionCode 严格大于既有 stream-v* tag/release、
 # 同一 tag 无既有 Release；再进入受保护 environment `stream-release` 的 release job，
 # 签名 secrets 齐全时才创建 GitHub Release（不覆盖已有 Release）。
@@ -125,7 +125,7 @@ keystore_base64 = "ANDROID_KEYSTORE_BASE64"
 keystore_password = "ANDROID_KEYSTORE_PASSWORD"
 key_alias = "ANDROID_KEY_ALIAS"
 key_password = "ANDROID_KEY_PASSWORD"
-# 沿用项目既有的 Tsubasa 发布证书（不新建证书）；alias 为 tsubasa。
+# 沿用 docs/guide/signing.md 记录的现有 Tsubasa 发布证书（不新建证书）；alias 为 tsubasa。
 # 若以后确实更换发布密钥，必须同步更新此值（并把新证书指纹写进发布说明）；
 # 否则签名 job 会因证书指纹不匹配而拒绝发布。
 expected_alias = "tsubasa"

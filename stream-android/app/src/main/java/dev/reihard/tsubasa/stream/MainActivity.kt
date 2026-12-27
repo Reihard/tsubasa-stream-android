@@ -109,7 +109,7 @@ class MainActivity : ComponentActivity() {
                 else consent.launch(request)
                 return
             }
-            VpnSession.connect(this, config)
+            VpnSession.connect(this, config, editor.routePrefs.resolver, editor.routePrefs.resolverAddress)
         } catch (_: RuntimeException) {
             editor.problem = "无法启动 VPN，请检查系统 VPN 设置。"
             return
@@ -365,9 +365,10 @@ private fun Problem(text: String) {
 }
 
 /**
- * App-owned routing policy: global / CN direct / custom rules. Switching is
- * refused while a session is starting or active; the ViewModel enforces the
- * same rule, the disabled controls here only make it visible.
+ * App-owned routing policy: global / CN direct. CN direct exposes the DNS
+ * entry and an optional advanced-rule editor layered over the bundled lists.
+ * Switching is refused while a session is starting or active; the ViewModel
+ * enforces the same rule, the disabled controls here only make it visible.
  */
 @Composable
 private fun RouteModeSection(state: VpnState, editor: ProfileEditor, enabled: Boolean) {
@@ -375,11 +376,15 @@ private fun RouteModeSection(state: VpnState, editor: ProfileEditor, enabled: Bo
     val scheme = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val active = state.phase != Phase.IDLE && state.phase != Phase.ERROR
+    var advanced by remember { mutableStateOf(false) }
     var editingRules by remember { mutableStateOf(false) }
-    Text("分流模式", Modifier.fillMaxWidth(), style = type.titleSmall, fontWeight = FontWeight.SemiBold)
+    var editingResolver by remember { mutableStateOf(false) }
+    var resolverDraft by remember { mutableStateOf(prefs.resolverAddress) }
+    var resolverError by remember { mutableStateOf<String?>(null) }
+    Text("联网方式", Modifier.fillMaxWidth(), style = type.titleSmall, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(6.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        RouteMode.entries.forEach { mode ->
+        listOf(RouteMode.GLOBAL, RouteMode.CN_DIRECT).forEach { mode ->
             FilterChip(
                 selected = prefs.mode == mode,
                 onClick = { editor.setRouteMode(mode) },
@@ -394,22 +399,64 @@ private fun RouteModeSection(state: VpnState, editor: ProfileEditor, enabled: Bo
         routeModeHint(prefs), Modifier.fillMaxWidth(),
         style = type.bodySmall, color = scheme.onSurfaceVariant
     )
-    if (prefs.mode == RouteMode.CUSTOM) {
+    if (prefs.mode == RouteMode.CN_DIRECT) {
+        Spacer(Modifier.height(6.dp))
+        Text("DNS 入口", Modifier.fillMaxWidth(), style = type.titleSmall, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(4.dp))
         Text(
-            routeCustomSummary(prefs), Modifier.fillMaxWidth(),
+            resolverHint(prefs), Modifier.fillMaxWidth(),
             style = type.bodySmall, color = scheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(6.dp))
-        OutlinedButton(
-            onClick = { editingRules = true },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-            enabled = enabled,
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ResolverMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = prefs.resolver == mode,
+                    onClick = {
+                        if (mode == ResolverMode.CUSTOM) {
+                            resolverDraft = prefs.resolverAddress
+                            editingResolver = true
+                        } else {
+                            editor.setResolver(mode, "")?.let { resolverError = it }
+                        }
+                    },
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f),
+                    label = { Text(resolverLabel(mode), maxLines = 1, style = type.labelLarge) },
+                )
+            }
+        }
+        resolverError?.let {
+            Text(
+                it, Modifier.fillMaxWidth().padding(top = 4.dp),
+                style = type.bodySmall, color = scheme.error
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        TextButton(
+            onClick = { advanced = !advanced },
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                if (prefs.hasLegacyPolicy()) "查看旧规则 / 编辑自定义规则" else "编辑自定义规则",
+                if (advanced) "▾ 高级规则"
+                else "▸ 高级规则（${prefs.rules.size + prefs.direct.size} 条）",
                 style = type.titleSmall
             )
+        }
+        if (advanced) {
+            Text(
+                "域名规则 ${prefs.rules.size} 条 · 直连 CIDR ${prefs.direct.size} 条 · 叠加在内置名单之上，用户规则优先",
+                Modifier.fillMaxWidth(),
+                style = type.bodySmall, color = scheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = { editingRules = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                enabled = enabled,
+            ) {
+                Text("编辑高级规则", style = type.titleSmall)
+            }
         }
     }
     if (active) {
@@ -419,163 +466,162 @@ private fun RouteModeSection(state: VpnState, editor: ProfileEditor, enabled: Bo
             style = type.bodySmall, color = scheme.onSurfaceVariant
         )
     }
-    editor.routeNotice?.let { notice ->
-        Text(
-            notice,
-            Modifier.fillMaxWidth().padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            style = type.bodySmall, color = scheme.primary
-        )
-    }
-    if (editingRules && prefs.mode == RouteMode.CUSTOM) {
+    if (editingRules && prefs.mode == RouteMode.CN_DIRECT) {
         RouteRulesDialog(
             prefs = prefs,
             onDismiss = { editingRules = false },
-            onSave = { rules, direct, domesticCn ->
-                val error = editor.saveCustomRoute(rules, direct, domesticCn)
+            onSave = { rules, direct ->
+                val error = editor.saveCustomRoute(rules, direct)
                 if (error == null) editingRules = false
+                error
+            },
+        )
+    }
+    if (editingResolver) {
+        ResolverDialog(
+            initial = resolverDraft,
+            onDismiss = { editingResolver = false },
+            onSave = { address ->
+                val error = editor.setResolver(ResolverMode.CUSTOM, address)
+                if (error == null) {
+                    editingResolver = false
+                    resolverError = null
+                }
                 error
             },
         )
     }
 }
 
+private fun resolverLabel(mode: ResolverMode): String = when (mode) {
+    ResolverMode.TUNNEL -> "隧道"
+    ResolverMode.CUSTOM -> "自建"
+}
+
+private fun resolverHint(prefs: RoutePrefs): String = when (prefs.resolver) {
+    ResolverMode.TUNNEL -> "系统 DNS 指向出口机上的隧道内转发器（${DirectList.TUNNEL_DNS}），查询经隧道到达，不会被污染，也不会被升级为 DoT。"
+    ResolverMode.CUSTOM -> "系统 DNS 指向你填写的地址（${prefs.resolverAddress}）。它必须是不提供 DoT 的真实解析器，否则名单不生效。"
+}
+
+@Composable
+private fun ResolverDialog(
+    initial: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> String?,
+) {
+    var text by remember { mutableStateOf(initial) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("自定义 DNS 入口") },
+        text = {
+            Column {
+                Text(
+                    "填写服务器隧道网段内的地址（例如 10.10.0.254，不要用 .1/.2/.3）。它必须是你自己搭的、真实可达、且不提供 DoT（TCP 853）的转发器；" +
+                        "名单外的域名会被转发到这个地址解析。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it; error = null },
+                    singleLine = true,
+                    label = { Text("IPv4 地址") },
+                    isError = error != null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { error = onSave(text) }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
 private fun routeModeLabel(mode: RouteMode): String = when (mode) {
-    RouteMode.GLOBAL -> "全局"
-    RouteMode.CN_DIRECT -> "CN 直连"
-    RouteMode.CUSTOM -> "自定义规则"
+    RouteMode.GLOBAL -> "全局上网"
+    RouteMode.CN_DIRECT -> "中国直连"
 }
 
 private fun routeModeHint(prefs: RoutePrefs): String = when (prefs.mode) {
-    RouteMode.GLOBAL -> "所有 IPv4 流量经服务器出口；IPv6 被阻断，避免绕过隧道。"
-    RouteMode.CN_DIRECT -> "内置中国 IPv4 网段直连，其余流量经服务器；IPv6 被阻断。这是 IP 网段表，不是域名库。"
-    RouteMode.CUSTOM -> if (prefs.hasLegacyPolicy()) {
-        "当前使用旧配置中的 [route]/[names]，已原样保留并交给核心；只有“改用可编辑规则”并保存后才会被替换。"
-    } else {
-        "按自定义规则分流（[names] 启用名称规则），未命中规则的流量经服务器；IPv6 被阻断。"
-    }
-}
-
-private fun RoutePrefs.hasLegacyPolicy(): Boolean = legacyRoute != null || legacyNames != null
-
-private fun routeCustomSummary(prefs: RoutePrefs): String {
-    if (prefs.hasLegacyPolicy()) return "旧配置路由（[route]/[names]）：原样保留（只读），不会丢失。"
-    val parts = mutableListOf("名称规则 ${prefs.rules.size} 条", "直连 CIDR ${prefs.direct.size} 条")
-    if (prefs.customDomesticCn) parts += "中国 IPv4 网段直连"
-    val head = parts.joinToString(" · ")
-    return if (prefs.rules.isEmpty() && prefs.direct.isEmpty() && !prefs.customDomesticCn) {
-        "$head；尚未填写规则：未命中直连的流量全部经服务器。"
-    } else {
-        head
-    }
+    RouteMode.GLOBAL -> "所有流量经服务器出口，DNS 直接在隧道内解析；IPv6 被阻断。"
+    RouteMode.CN_DIRECT -> "内置中国域名名单与 IPv4 网段直连，其余经服务器；IPv6 被阻断。"
 }
 
 /**
- * Custom rule editor. A preserved legacy [route] is shown read-only first;
- * replacing it is an explicit second step, so an old policy is never dropped
- * by merely opening this dialog. All validation errors are fixed messages.
+ * Advanced rule editor for CN direct: user rules and direct CIDRs are layered
+ * over the bundled lists. All validation errors are fixed messages.
  */
 @Composable
 private fun RouteRulesDialog(
     prefs: RoutePrefs,
     onDismiss: () -> Unit,
-    onSave: (rules: String, direct: String, domesticCn: Boolean) -> String?,
+    onSave: (rules: String, direct: String) -> String?,
 ) {
-    val legacy = prefs.legacyRoute
-    val legacyNames = prefs.legacyNames
-    val legacyText = listOfNotNull(legacy, legacyNames).joinToString("\n\n")
-    var editable by remember { mutableStateOf(legacy == null && legacyNames == null) }
     var rules by remember { mutableStateOf(prefs.rules.joinToString("\n")) }
     var direct by remember { mutableStateOf(prefs.direct.joinToString("\n")) }
-    var domesticCn by remember { mutableStateOf(prefs.customDomesticCn) }
     var error by remember { mutableStateOf<String?>(null) }
     val scheme = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("自定义分流规则") },
+        title = { Text("高级规则") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (!editable) {
+                Text(
+                    "每行一条；空行和 # 开头的行会被忽略。kind,value,way 三段用英文逗号分隔。",
+                    style = type.bodySmall, color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = rules,
+                    onValueChange = { rules = it; error = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("名称规则") },
+                    placeholder = { Text("suffix,example.cn,direct") },
+                    textStyle = type.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    minLines = 3,
+                    maxLines = 6,
+                    isError = error != null,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false)
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = direct,
+                    onValueChange = { direct = it; error = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("直连 IPv4 CIDR") },
+                    placeholder = { Text("192.168.0.0/16") },
+                    textStyle = type.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    minLines = 2,
+                    maxLines = 5,
+                    isError = error != null,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false)
+                )
+                Text(
+                    "保存后固定 split = \"client\"、ipv6 = \"block\" 并启用名称规则（[names] enabled = true）。可用去向：direct（直连）、proxy（经服务器）、block（拒绝）；cidr 请填到直连 CIDR。",
+                    Modifier.padding(top = 8.dp),
+                    style = type.bodySmall, color = scheme.onSurfaceVariant
+                )
+                error?.let {
                     Text(
-                        "旧配置中的 [route]/[names] 会原样交给核心，不会丢失。只有点击“改用可编辑规则”并保存后，旧规则才会被下面的规则替换（并启用名称规则）。",
-                        style = type.bodyMedium, color = scheme.onSurfaceVariant
+                        it,
+                        Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        style = type.bodyMedium, color = scheme.error
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = scheme.surfaceVariant
-                    ) {
-                        Text(
-                            legacyText,
-                            Modifier.fillMaxWidth().padding(12.dp),
-                            style = type.bodySmall.copy(fontFamily = FontFamily.Monospace)
-                        )
-                    }
-                } else {
-                    Text(
-                        "每行一条；空行和 # 开头的行会被忽略。kind,value,way 三段用英文逗号分隔。",
-                        style = type.bodySmall, color = scheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = rules,
-                        onValueChange = { rules = it; error = null },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("名称规则") },
-                        placeholder = { Text("suffix,example.cn,direct") },
-                        textStyle = type.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                        minLines = 3,
-                        maxLines = 6,
-                        isError = error != null,
-                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = direct,
-                        onValueChange = { direct = it; error = null },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("直连 IPv4 CIDR") },
-                        placeholder = { Text("192.168.0.0/16") },
-                        textStyle = type.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                        minLines = 2,
-                        maxLines = 5,
-                        isError = error != null,
-                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = domesticCn,
-                            onCheckedChange = { domesticCn = it; error = null }
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("中国 IPv4 网段也直连（domestic = \"cn\"）", style = type.bodySmall)
-                    }
-                    Text(
-                        "保存后固定 split = \"client\"、ipv6 = \"block\" 并启用名称规则（[names] enabled = true）。可用去向：direct（直连）、proxy（经服务器）、block（拒绝）；cidr 请填到直连 CIDR。",
-                        Modifier.padding(top = 8.dp),
-                        style = type.bodySmall, color = scheme.onSurfaceVariant
-                    )
-                    error?.let {
-                        Text(
-                            it,
-                            Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                            style = type.bodyMedium, color = scheme.error
-                        )
-                    }
                 }
             }
         },
         confirmButton = {
-            if (!editable) {
-                TextButton(onClick = { editable = true; error = null }) { Text("改用可编辑规则") }
-            } else {
-                TextButton(onClick = {
-                    val problem = onSave(rules, direct, domesticCn)
-                    if (problem == null) onDismiss() else error = problem
-                }) { Text("保存") }
-            }
+            TextButton(onClick = {
+                val problem = onSave(rules, direct)
+                if (problem == null) onDismiss() else error = problem
+            }) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
@@ -656,12 +702,12 @@ private fun EnrollmentPreview(editor: ProfileEditor, draft: String) {
                 PreviewRow("密码", if (summary.hasPassword) "已设置（不显示）" else "未设置")
             }
         }
-        if (remember(draft) { RouteToml.hasLegacyRouting(draft) }) {
+        if (remember(draft) { draft != null && RouteToml.hasLegacyTable(draft) }) {
             Text(
-                "此配置包含旧版路由设置（[route]/[names]）：保存后会迁移为“自定义规则”并原样保留。",
+                RouteToml.MESSAGE_LEGACY_TABLE,
                 Modifier.padding(top = 8.dp),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.error
             )
         }
         Text(
@@ -751,7 +797,7 @@ private fun ConfigEditor(editor: ProfileEditor, draft: String) {
             )
             if (!compact) {
                 Text(
-                    "请保留 tun-addr，移除 socks-listen；分流模式在首页设置，配置中的 [route] 会在保存时迁移为自定义规则。配置包含密码，请勿与他人分享。",
+                    "请保留 tun-addr，移除 socks-listen；分流在首页设置，配置只应包含连接字段。配置包含密码，请勿与他人分享。",
                     Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

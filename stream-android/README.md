@@ -12,7 +12,8 @@ Tsubasa 流模式的 Android MVP 客户端。基于固定版本的
 > 已从 `ae31ce7` 重建并入库（SHA-256 `f1652bb23e7ec5d3663e5942895e3264520c6f92b957debc40922b482051d142`，
 > `libgojni.so` `3b17ad4ad6dae6e2d482fd3fe25c5dd1b4636c2ac15cfecb8d66d54a45ba800a`），
 > 适配了 313.05 新增的 `PacketFlow.ChangeSettings` 回调（App 侧忽略运行时策略改写，退出只走完整重连）。
-> 本地单测 78/78、lint 0E/12W、`check-apk.sh` 79/79 通过；未签名发布、未真机回归。
+> 本地单测 95/95、lint 0E/12W、`check-apk.sh` 79/79 通过；未签名发布。真机（Sony H8296，
+> Android 10，Private DNS 自动）已验证全新安装默认策略即生效（见“分流策略”）。
 
 | 项目 | 值 |
 | --- | --- |
@@ -26,7 +27,7 @@ Tsubasa 流模式的 Android MVP 客户端。基于固定版本的
 
 ## 构建
 
-在 WSL/Linux 中从本仓库根目录运行：
+在 WSL/Linux 中从 Tsubasa-Android 仓库根目录运行：
 
 ```bash
 bash scripts/build-stream-apk.sh                 # debug + 单元测试 + lint
@@ -104,12 +105,21 @@ release 固定 `debuggable=false`、`allowBackup=false`，`versionCode` 取
     连接中/已连接/重连之间更新。
   - 连接期间的 TOML 仅保存在进程内 `VpnRequest`，用于网络切换后重启核心；
     不写日志、不落盘明文、不进 Intent。
-- **二维码与剪贴板导入**（`enroll/EnrollPayload.kt`、`ProfileEditor.kt`）：
+- **二维码导入接口（留给 stream-qr）**：
   - 线格式：`tsubasa-stream://enroll/v1/<base64url(zlib(TOML))>`，RFC 1950
-    zlib、base64url（兼容带 padding）、UTF-8 TOML、解压后上限 256 KiB，严格校验尾随数据与解压比例。
-  - 扫码使用内置 CameraX + 本地 ZXing 解码（`qr/` 目录），不依赖 Google Play Services；
-    扫码与首页「粘贴配置码」共用同一解码与脱敏预览流程，**不自动保存、不自动连接**。
-  - 配置合并调用 `RoutePolicy.merge()`（`RoutePolicy.kt`），只由 App 写入 `[route]` 与 `[names]`。
+    zlib、base64url 无 `=` padding（解码端兼容带 padding）、UTF-8 TOML、解压后
+    上限 256 KiB。
+  - `app/src/main/java/dev/reihard/tsubasa/stream/enroll/EnrollPayload.kt`：
+    `EnrollPayload.looksLikeEnrollment(raw)` 与 `EnrollPayload.decode(raw)`；
+    目前 `decode` 是 TODO 桩，对合法前缀返回 "扫码导入尚未启用"。
+  - `ProfileEditor.importEnrollment(raw)`：解码成功后复用现有
+    `edit(toml)` 打开预览/编辑页，**不自动保存、不自动连接**；失败只设置固定
+    错误文案。
+  - `MainActivity.importScannedEnrollment(raw)`：供 stream-qr 的扫码 Activity
+    回调调用；`MainActivity` 中已标注 TODO 位置（注册本地扫码 launcher）。
+    stream-qr 需要：本地扫码（不依赖 Play Services、不上传图片）、按上述格式
+    实现 `decode`（含 zip-bomb/尾随数据/校验和防护，严格 UTF-8，`checkProfile`
+    校验）、以及保存前的服务器预览 UI（脱敏、不显示密码）。
 - 删除子目录内继承自基线的 `.github/workflows/android.yml`（GitHub 不执行子目录
   workflow，且本仓库的 CI 由根目录 workflow 负责）；`docs/updates.md` 改为说明。
 
@@ -120,55 +130,104 @@ release 固定 `debuggable=false`、`allowBackup=false`，`versionCode` 取
 合并成一份 TOML 交给 Yamabiko 核心（`ProfileEditor.mergedConfig()` →
 `RouteToml.merge()`），合并结果只在进程内使用，不落盘明文、不进 Intent、不写日志。
 
-| 模式 | 生成的 `[route]` |
-| --- | --- |
-| 全局 | `domestic = "none"`、`split = "client"`、`ipv6 = "block"` |
-| CN 直连（首次使用默认） | `domestic = "cn"`、`split = "client"`、`ipv6 = "block"` |
-| 自定义规则 | 用户规则生成 `rules`（`suffix`/`domain`/`keyword`/`list`，去向 `direct`/`proxy`/`block`）、可选 `direct` IPv4 CIDR，可选 `domestic = "cn"`；固定 `split = "client"`、`ipv6 = "block"` |
+客户端与服务端必须**一起升级**：服务端升级后重新生成设备配置，App 只接受不含
+`[route]`/`[names]` 的连接配置；带旧表的配置会被拒绝（见“旧配置拒绝”）。
 
-- **旧配置迁移**：旧服务器生成的配置带 `[route]` 与 `[names] enabled = false`。App
-  启动或保存配置时发现 `[route]`/`[names]`，会把这两个表**原样**保留为“自定义规则”
-  （`legacyRoute`/`legacyNames`，模式切到自定义），并把它们从连接配置中移出；密码、
-  `exits`/`nodes`、`tun-addr`、`dns`、`fec`/`obfs`/`streams` 等其余行保持不变。迁移时
-  先写策略、后写配置，进程中途退出会在下次启动重试，不会丢失旧规则。旧表在用户于
-  编辑器中明确“改用可编辑规则”并保存之前一直原样输出（包括旧 `[route]` 自己的
-  `split`/`ipv6`/`domestic` 值与旧 `[names]`）；替换后由 App 重新生成并强制
-  `split = "client"`、`ipv6 = "block"`。
+首页“联网方式”二选一，全新安装默认 **中国直连**；仅中国直连下显示“DNS 入口”和默认折叠的
+“高级规则”。独立的“自定义规则”模式已移除，用户规则改为叠加在中国直连之上的高级规则。
+
+| 联网方式 | 生成的 `[route]` | 生成的 `[names]` |
+| --- | --- | --- |
+| 全局上网（GLOBAL） | `domestic = "none"`、`split = "client"`、`ipv6 = "block"`，无 `rules` | `enabled = false`（关闭名称台：全部流量走隧道，不做名称探测） |
+| 中国直连（CN_DIRECT，默认） | `domestic = "cn"`、`split = "client"`、`ipv6 = "block"`、`rules = [<用户规则>, "list,cn-proxy.txt,proxy", "list,cn-direct.txt,direct"]`，可选 `direct = [<用户直连 CIDR>]` | `enabled = true`（`auto` 保持核心默认开启，作为两份名单都未覆盖域名的兜底） |
+
+- **高级规则（仅中国直连，默认折叠）**：用户规则支持 `suffix`/`domain`/`keyword`/`list`，
+  去向 `direct`/`proxy`/`block`；另可填写直连 IPv4 CIDR。它们**叠加在中国直连之上**，
+  渲染时排在两份内置名单之前（`[route].rules = [<用户规则>, "list,cn-proxy.txt,proxy",
+  "list,cn-direct.txt,direct"]`）。核心按最长后缀优先；等长时先写入的规则生效，因此用户规则
+  可以覆盖同后缀长度的内置名单项。`direct` 只生成用户填写的 CIDR，不影响内置名单。
+- **CN 直连的内置双名单（Exclave 式）**：App 内置两份 v2fly `domain-list-community` 名单
+  （MIT，来源与许可见 `third_party/cn-direct-list/`）：中国域名直连名单 `cn-direct.txt`
+  （`geosite:cn` 展平，8,701 条）与国外域名走隧道名单 `cn-proxy.txt`（`geolocation-!cn`
+  展平，25,874 条，已剔除与直连名单重叠的 85 个域名）。连接时由
+  `DirectList.installReferenced()` 原子复制到核心状态目录，再以 `list,cn-proxy.txt,proxy`、
+  `list,cn-direct.txt,direct` 两条规则交给核心，国外名单在前。名单重新生成步骤见
+  `third_party/cn-direct-list/README.md`。核心对后缀规则按**最长后缀优先、等长先写者优先**
+  判定（用户规则在前，其后是国外名单、直连名单）；两份名单都未覆盖的域名再走
+  `names.auto` 探测与内置中国 IPv4 网段表，其余走隧道。两份名单都是必需的：只有直连名单时，
+  `google.com`/`youtube.com`
+  这类不在名单里的域名会落到探测，而探测的判据是"答案里任一 IP 落在中国 IP 表"——
+  Google 从国内视角会解析出国内可达的节点，于是被判为国内、去问国内解析器并拿到污染
+  地址（2026-12-27 真机实证，`/names` 决策记录 `verdict:direct asked:domestic`）。
+  名单优先后，国内站直连（TTFB 0.04–0.16 s），国外站不再被探测误判。
+- **DNS 入口（Private DNS 对策，仅“中国直连”下显示，二选一）**：Android 9+ 默认的
+  "自动"私人 DNS 模式会把 VPN 下发的 `1.1.1.1`/`8.8.8.8`（以及提供 DoT 的阿里
+  `223.5.5.5`）升级为 DNS-over-TLS（TCP 853）。DoT 是一条 TCP 流，核心会像任何流量一样
+  把它经隧道送达，而名称台只读取明文 UDP 53——于是名单规则永远不会被执行。App 无权修改
+  该系统设置，只能决定**下发给系统的解析器地址**（配置里的 `dns` 行保持不变）：
+  - **隧道（默认）**：系统 DNS 指向出口服务器隧道网段内的转发器 `10.10.0.254`；它只监听
+    纯 UDP 53、不提供 853 DoT，由 `server/deploy-tsubasa-stream.sh` 随服务端安装
+    （`tsubasa-stream-dns-addr.service` / `tsubasa-stream-dns.service`）。查询经隧道到达
+    出口机后再转发给上游，不依赖手机侧的 Private DNS 升级。
+  - **自建**：用户填一个 IPv4 字面量，App 把系统 DNS 指向它。它必须是**用户自己在出口机或
+    隧道网段内搭的、真实可达、只提供纯 UDP 53 且不在 853 提供 DoT 的解析器**。名单未覆盖的
+    域名会被原样转发到系统提问的那个地址。**不要用 `.1`（`10.10.0.1`）：313.05 的 mesh
+    节点把隧道网段里自己旁边的第一个地址登记为内部 DNS（`beside(own)`），发往它的查询会被
+    名称台无条件判为直连，绕过所有规则与探测（真机实证 `direct:18 proxy:0 probes:0`）；
+    也不要用 `.2`（本机）与 `.3`。**
+    国内公共解析器（腾讯 `119.29.29.29` 等）虽无 DoT，但对国外域名返回污染地址，同样不可用。
+  - 全局上网没有名称规则，始终直接下发 `dns` 里的地址（全部流量走隧道，DoT 与否无关）。
+  多 DNS 交叉验证在此不成立：实测从国内直发 UDP 53 时，Quad9/OpenDNS/AdGuard/Cloudflare/
+  Google 对 `www.google.com` 的回答全部被沿途污染为 Facebook/Twitter 的 IP，投票会一致
+  选中污染结果。正确的做法是按域名归属选择解析器（直连名单 → 国内解析器；其余 → 隧道内
+  的干净解析），这正是名称台现在的分工。
+- **真机验证（Sony H8296，Android 10，Private DNS 自动）**：全新安装默认策略（中国直连 +
+  DNS 入口“隧道”）下，国内站直连 TTFB 0.04–0.16 s，国外站干净经出口，`google` 返回 204。
+
+- **旧配置拒绝**：旧服务端生成的配置可能带 `[route]`/`[names]`。App 在导入、保存或连接
+  校验时一旦发现这两个表，就**拒绝**该配置并提示：
+  `该配置包含旧版服务端的 [route]/[names] 表，请升级服务端后重新生成配置。`
+  不再迁移、保留或原样输出旧路由表；请客户端与服务端一起升级，升级服务端后重新生成设备
+  配置并重新导入。
 - **`[names]`**：新服务器配置不含 `[names]`。Yamabiko 只有启用名称台才会应用
-  `route.rules` 的域名规则和名称探测，因此 App 为全局/CN 直连/可编辑自定义策略生成
-  `[names] enabled = true`（全局模式下 `domestic = "none"` 且无直连网段，探测不会把
-  任何名字判为直连）；旧 `[names] enabled = false` 只在旧自定义策略保留期间原样
-  输出，切到其他模式或改用可编辑规则后即被 App 生成的 `[names]` 取代。
+  `route.rules` 的域名规则，因此中国直连生成 `[names] enabled = true`；全局上网没有名称
+  规则，生成 `[names] enabled = false`，省掉每个域名首次解析的探测等待。
 - **安全校验**：`RoutePolicy` 只接受它能精确校验的子集——域名仅 ASCII 字母/数字/
   连字符/点；`list` 仅 `https://`（拒绝 userinfo、片段、空白、引号、反斜杠、逗号）；
   直连 CIDR 仅 IPv4、前缀 1..32（拒绝 `/0`，会绕过全部隧道）；每类最多 256 条、
   单条规则最多 1024 字符、编辑器文本最多 64 KiB；渲染前对持久化的规则再次校验，
   合并后总大小不得超过 256 KiB。错误只显示固定文案与行号，不回显配置内容。
-- **连接期间锁定**：首页“分流模式”选择与自定义规则编辑在连接中/断开中禁用，
-  `ProfileEditor.setRouteMode()`/`saveCustomRoute()` 也检查 `VpnSession` 阶段并拒绝
-  修改；需要先断开。
-- **持久化**：模式、规则、直连 CIDR 和旧 `[route]`/`[names]` 存在 `SharedPreferences`
+- **连接期间锁定**：首页“联网方式”“DNS 入口”选择与“高级规则”编辑在连接中/断开中禁用，
+  `ProfileEditor` 也检查 `VpnSession` 阶段并拒绝修改；需要先断开。
+- **持久化**：联网方式、DNS 入口、用户规则与直连 CIDR 存在 `SharedPreferences`
   `route-policy`（不含密码/服务器地址；`allowBackup=false`，不参与云备份/迁移）。
   连接配置（含密码）仍在 `ProfileStore` 的 Keystore AES-256-GCM 文件中。
-- **界面**：首页新增“全局 / CN 直连 / 自定义规则”三个选项、当前策略说明和
-  “编辑自定义规则”入口（对话框内两栏文本 + `domestic = "cn"` 开关）；扫码预览在
-  检测到旧 `[route]`/`[names]` 时提示“保存后会迁移为自定义规则并原样保留”。
-- 说明：`domestic = "cn"` 只使用内置中国 IPv4 网段表，不是域名库；`[apps]` 按应用
-  分流与 `socks-listen` 在 VpnService 适配器模式下仍不支持。自定义 `list` 规则在
-  Android 上只支持 `https://` 文本规则集，不支持本地侧车文件或 `.dat/.mrs/.srs`。
+- **界面**：首页为两级结构——“联网方式”二选一（全局上网 / 中国直连，默认中国直连）；
+  仅中国直连下显示“DNS 入口”（隧道默认 / 自建）和默认折叠的“高级规则”（用户规则 +
+  直连 IPv4 CIDR）。扫码预览或保存检测到旧 `[route]`/`[names]` 时直接拒绝，并提示升级
+  服务端后重新生成配置。
+- 说明：`domestic = "cn"` 使用核心内置的中国 IPv4 网段表（IP 级兜底），国内**域名**由
+  App 内置名单负责；两者配合，缺一不可（只靠 IP 表会把海外 CDN 的国内站点送去代理，
+  只靠域名表接不住不查 DNS 直连 IP 的流量）。`[apps]` 按应用分流与 `socks-listen`
+  在 VpnService 适配器模式下仍不支持。用户自定义的 `list` 规则在 Android 上只支持
+  `https://` 文本规则集，不支持本地侧车文件或 `.dat/.mrs/.srs`（内置名单是 App 自身
+  资源，不受此限制）。
 
 ## 验证与已知限制
 
 - 单元测试：`ProfileEditorTest`、`TunnelSettingsTest`、`VpnSessionTest`、
   `EnrollPayloadTest`、`EnrollPreviewTest`、`QrLuminanceDecoderTest`、
-  `RoutePolicyTest`（分流模式/合并/旧配置迁移/非法规则/持久化编解码）；
+  `RoutePolicyTest`（联网方式/DNS 入口/用户规则合并/旧表拒绝/非法规则/持久化编解码）、
+  `DirectListTest`（内置名单的原子安装/幂等/损坏替换/失败清理）；
   `lintDebug`；`assembleDebugAndroidTest` 只编译 instrumentation APK，
   **未在设备/模拟器上执行**。
 - 真实 VPN 授权、TUN 路由、网络切换重连、通知交互、Keystore 加解密需要真机
   QA（由 stream-qa 完成）。
-- 分流模式渲染/合并、旧配置迁移、非法规则与持久化编解码已由 JVM 单测覆盖；
+- 分流策略渲染/合并、旧表拒绝、非法规则与持久化编解码已由 JVM 单测覆盖；
   连接期间锁定在 `ProfileEditor`（ViewModel）与 UI 两层实现，未做 instrumentation
-  测试。真机上的出口 IP、CN 直连、DNS/IPv6 不泄漏、名称规则与重连行为待 QA 验证。
+  测试。真机已验证全新安装默认策略（中国直连 + 隧道 DNS）：国内站直连 TTFB 0.04–0.16 s、
+  国外站干净经出口、`google` 204；其它联网方式/DNS 入口组合、DNS/IPv6 不泄漏、名称规则
+  与重连行为仍待 QA 验证。
 - 未启用上游新增的 `DeriveKeys`/`PrimeKeys` 与 `SetMemoryLimit`（基线也未启用），
   不在本次 MVP 范围；如真机出现内存压力，后续再评估。
 - 上游 Go 核心依赖图由 gomobile 绑定时的 `go get` 解析（详见
