@@ -17,9 +17,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/stream-android"
 ART="$ROOT/artifacts/stream-android"
 
-CORE_TAG="v313.05"
+CORE_TAG="v313.43"
 BASELINE_COMMIT="1073ee991c71ded6b790dd7a3aab9251f253a1c9"
-UPSTREAM_COMMIT="ae31ce7755e535a6d773ce695a1a6fff30d68308"
+UPSTREAM_COMMIT="00dd9aa243f1be993000579da4210e8cdd2ab021"
 UPSTREAM_REPO="https://github.com/AFK-in-RL/yamabiko.git"
 NDK_VERSION="28.2.13676358"
 # Pinned Android build-tools (versions.lock: build_tools = "35.0.0"). aapt2,
@@ -47,7 +47,7 @@ Options:
   --build-number N        Android versionCode / versionName suffix (default $BUILD_NUMBER or 100000).
   --skip-tests            Do not run unit tests, lint or assembleDebugAndroidTest.
   --rebuild-core          Rebuild app/libs/yamabiko.aar from pinned Yamabiko upstream
-                          (commit ae31ce77...; uses $YAMABIKO_UPSTREAM, else
+                          (commit 00dd9aa...; uses $YAMABIKO_UPSTREAM, else
                           stream-android/.upstream/yamabiko if present, else clones the
                           pinned commit into the build cache).
   -h, --help              Show this help.
@@ -65,7 +65,7 @@ Environment:
                                    into a private temporary file and removed afterwards;
                                    never passed to tests/lint)
 
-Outputs: artifacts/stream-android/tsubasa-stream-v313.05-<code>-arm64-{debug,release,release-unsigned}.apk,
+Outputs: artifacts/stream-android/tsubasa-stream-v313.43-<code>-arm64-{debug,release,release-unsigned}.apk,
          SHA256SUMS, build-info.json, build-info.md
 
 Every APK is read back with build-tools 35.0.0 (aapt2/apksigner/zipalign): package,

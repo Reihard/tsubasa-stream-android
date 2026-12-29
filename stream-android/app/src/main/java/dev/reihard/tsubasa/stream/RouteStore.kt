@@ -59,7 +59,7 @@ internal object RoutePrefsCodec {
         mode = RouteMode.fromWire(values[MODE].orEmpty()) ?: RouteMode.CN_DIRECT,
         rules = strings(values[RULES]),
         direct = strings(values[DIRECT]),
-        resolver = ResolverMode.fromWire(values[RESOLVER]) ?: ResolverMode.TUNNEL,
+        resolver = ResolverMode.fromWire(values[RESOLVER]),
         resolverAddress = values[RESOLVER_ADDRESS].orEmpty(),
     )
 

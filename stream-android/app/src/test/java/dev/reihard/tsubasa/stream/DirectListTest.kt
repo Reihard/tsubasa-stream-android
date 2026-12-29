@@ -119,11 +119,11 @@ class DirectListTest {
     @Test fun systemDnsKeepsTheConfiguredServersOutsideListMode() {
         // GLOBAL never carries the list rule: the system gets the `dns` servers
         // exactly as written (the desk is off, so no forwarder is needed).
-        val global = RoutePrefs(mode = RouteMode.GLOBAL, resolver = ResolverMode.TUNNEL)
+        val global = RoutePrefs(mode = RouteMode.GLOBAL, resolver = ResolverMode.PUBLIC)
         assertEquals(listOf("1.1.1.1"), DirectList.systemDns("[route]\ndomestic = \"none\"\n", global, listOf("1.1.1.1")))
         // In list mode the default is the tunnel forwarder, never the `dns` servers.
         val config = "[route]\nrules = [\n  \"" + DirectList.ruleLine() + "\",\n]"
-        assertEquals(listOf(DirectList.TUNNEL_DNS), DirectList.systemDns(config, RoutePrefs(mode = RouteMode.CN_DIRECT), listOf("1.1.1.1")))
+        assertEquals(DirectList.PUBLIC_DNS, DirectList.systemDns(config, RoutePrefs(mode = RouteMode.CN_DIRECT), listOf("1.1.1.1")))
     }
 
     @Test fun systemDnsUsesTheCustomLiteralOnlyWhenValid() {
@@ -141,20 +141,20 @@ class DirectListTest {
     @Test fun resolverPreferenceRoundTripsThroughTheCodec() {
         val prefs = RoutePrefs(resolver = ResolverMode.CUSTOM, resolverAddress = "192.0.2.53")
         assertEquals(prefs, RoutePrefsCodec.decode(RoutePrefsCodec.encode(prefs)))
-        assertEquals(ResolverMode.TUNNEL, RoutePrefsCodec.decode(emptyMap<String, String?>()).resolver)
-        assertEquals(ResolverMode.TUNNEL, RoutePrefs().resolver)
+        assertEquals(ResolverMode.PUBLIC, RoutePrefsCodec.decode(emptyMap<String, String?>()).resolver)
+        assertEquals(ResolverMode.PUBLIC, RoutePrefs().resolver)
     }
 
-    @Test fun persistedTunnelValueDecodesToTheTunnelMode() {
-        // resolver="tunnel" persisted by any build decodes to TUNNEL, whose address
-        // is the forwarder at .254 — never the mesh DNS address 10.10.0.1.
-        assertEquals(ResolverMode.TUNNEL, ResolverMode.fromWire("tunnel"))
-        assertEquals(ResolverMode.TUNNEL, RoutePrefsCodec.decode(mapOf(RoutePrefsCodec.RESOLVER to "tunnel")).resolver)
+    @Test fun retiredPersistedTunnelValueDecodesToPublic() {
+        // resolver="tunnel" persisted by an older build decodes to PUBLIC, never
+        // back to the mesh DNS address 10.10.0.1.
+        assertEquals(ResolverMode.PUBLIC, ResolverMode.fromWire("tunnel"))
+        assertEquals(ResolverMode.PUBLIC, RoutePrefsCodec.decode(mapOf(RoutePrefsCodec.RESOLVER to "tunnel")).resolver)
     }
 
-    @Test fun systemDnsUsesTheTunnelForwarderInListMode() {
-        val prefs = RoutePrefs(mode = RouteMode.CN_DIRECT, resolver = ResolverMode.TUNNEL)
-        assertEquals(listOf(DirectList.TUNNEL_DNS), DirectList.systemDns(DirectList.ruleLine(), prefs, listOf("1.1.1.1")))
-        assertEquals("10.10.0.254", DirectList.TUNNEL_DNS) // never the mesh DNS address 10.10.0.1
+    @Test fun systemDnsUsesPublicResolversInListMode() {
+        val prefs = RoutePrefs(mode = RouteMode.CN_DIRECT, resolver = ResolverMode.PUBLIC)
+        assertEquals(DirectList.PUBLIC_DNS, DirectList.systemDns(DirectList.ruleLine(), prefs, listOf("1.1.1.1")))
+        assertEquals(listOf("156.154.70.1", "156.154.71.1"), DirectList.PUBLIC_DNS)
     }
 }

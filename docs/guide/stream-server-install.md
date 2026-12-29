@@ -6,41 +6,45 @@ Debian 12/13、systemd、nftables，以及带 `/dev/net/tun` 的 Linux 主机。
 供 Yamabiko 客户端（Android 流模式 APK 或桌面版）使用。
 
 服务器脚本只生成**连接配置**（服务器地址/端口、密码、`tun-addr`、默认 DNS 与传输参数），
-并安装出口服务器隧道网段内的纯 UDP 53 DNS 转发器（`10.10.0.254`）。联网方式（全局上网 /
-中国直连）以及中国直连下的 DNS 入口（隧道 / 自建）和高级用户规则由 Android App 选择并保存，
+不安装任何客户端分流策略。联网方式（全局上网 / 中国直连）、中国直连下的 DNS 入口
+（默认 / 自建）和高级用户规则由 Android App 选择并保存，
 不写入服务器生成的客户端 TOML，也不在二维码中。App 在连接时把当前分流策略与导入的连接
 配置合并成最终 TOML 交给 Yamabiko 核心（详见
 [分流策略归属调整](../design/stream-routing-app-policy.md)）。
+
+**默认不需要服务端 DNS 转发器**：App 的默认 DNS 入口使用经隧道转发的公共无 DoT 解析器
+（UltraDNS/Vercara `156.154.70.1` + `156.154.71.1`），由服务器代为向上游解析。脚本仍保留
+旧式的纯 UDP 53 隧道内转发器（`10.10.0.254`）作为**可选**功能：`install` 默认不安装，
+`upgrade` 保留已安装的，`--dns-forwarder` 显式安装，`--no-dns-forwarder` 只移除带本脚本
+标记的文件。
 
 本脚本不部署 HY2，不管理 WireGuard，也不会改动现有的 `tsubasa-wg*`、
 `tsubasa-test-*`、`sing-box` 服务或 `/opt/tsubasa/tsubasa-tun`。
 
 ## 1. 版本锁与来源证据
 
-只接受上游 `AFK-in-RL/tsubasa` 的 **v313.05**（wire protocol 2；与 310/312 同一 wire generation，
+只接受上游 `AFK-in-RL/tsubasa` 的 **v313.43**（wire protocol 2；与 310/312 同一 wire generation，
 可与任意 310 或 312 对端互通）构建：
 
 | 架构 | 官方归档 | 归档 SHA-256 | 成员 `tsubasa-tun` SHA-256 |
 | --- | --- | --- | --- |
-| linux-amd64 | `tsubasa-313.05-linux-amd64.tar.gz` | `1f933f51f209799c05dcd6e185f9537d0cee3c7579fdb1b1594e8083e575e0b9` | `40264510f81234fac3ce98184633219e4b2f2d7b35d629fb9d89f6a1d7ef4736` |
-| linux-arm64 | `tsubasa-313.05-linux-arm64.tar.gz` | `383af906033123ada0805462d4193f91bc6bd2151b053a78883da6e5521f99cd` | `ffbcab704f06ff8b6c43f3abe303167340ee3f4f65b24af9a2b192ccf6c1f310` |
+| linux-amd64 | `tsubasa-313.43-linux-amd64.tar.gz` | `7602b5024d66b56d0b546d570c5fe7ea928478d445b0319ab530f4db08e890ae` | `18b40c89d8d9f7c409e771290a0ba9bc9ad5b3cd671a638f21e1580ac78be4e4` |
+| linux-arm64 | `tsubasa-313.43-linux-arm64.tar.gz` | `b46975a6e4e631561d805ec0cbf4b2b7e7526247db7478835fb0f6bb0d698d6e` | `e6bc249cbfcff4296b0d8ff1aec51e70c5a8aed648fd75a47c098eeaad0f61e1` |
 
-核对来源与日期（2026-12-27）：
+核对来源与日期（2026-12-28）：
 
-- 发布页：<https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.05>
-- 官方校验和：<https://github.com/AFK-in-RL/tsubasa/releases/download/v313.05/SHA256SUMS-313.05>
-  （文件自身 SHA-256 `9a37d2dc3d60ea5ed690994c7f883884b4b528b7a9fc738a471b2ecac1921fe1`）
-- 两个归档与成员哈希均于 2026-12-27 在 WSL 下载官方归档实测：归档 SHA-256 与官方
-  `SHA256SUMS-313.05` 逐字相等；成员哈希为解压后 `tsubasa-tun` 的实测值。
-- **注意官方发布页在 2026-12-27 08:04 UTC 重建过一次 Release 归档**：加入了提交 `14fe23b`
-  （客户端单核且 socket rmem 受限时自动提升 `GOMAXPROCS=2`）。因此上表是**重建后**的归档哈希，
-  不是 07:40 UTC 首次上传的版本；`yamabiko v313.05` 的 `go.mod` 也相应指向伪版本
-  `github.com/AFK-in-RL/tsubasa v1.313.6-0.20261227080004-14fe23b6c97e`（而非 `v1.313.5` tag）。
-- amd64 成员 `./tsubasa-tun -version` 实测输出：
-  `tsubasa-tun 313.05 (wire protocol 2; go1.27.5 linux/amd64; fec gfni)`。
+- 发布页：<https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.43>
+- 官方校验和：<https://github.com/AFK-in-RL/tsubasa/releases/download/v313.43/SHA256SUMS-313.43>
+  （文件自身 SHA-256 `cf76ce492cb23249552ca9e7a695f4420dc31db47a5d14a5554f7383b925a521`）
+- 两个归档与成员哈希均于 2026-12-28 在 WSL 下载官方归档实测：归档 SHA-256 与官方
+  `SHA256SUMS-313.43` 逐字相等；成员哈希为解压后 `tsubasa-tun` 的实测值。
+- v313.43 是 2026-12-28 的正式 tag，Go 模块为 `github.com/AFK-in-RL/tsubasa v1.313.43`
+  （含首访名称查询与 313.34 的路由修复）；不再有 313.05 时期“发布后重建、go.mod 指向伪版本”的情况。
+- amd64 成员 `./tsubasa-tun -version` 输出：
+  `tsubasa-tun 313.43 (wire protocol 2; go1.27.5 linux/amd64; fec gfni)`。
 - 脚本常量在 `server/deploy-tsubasa-stream.sh` 顶部；测试覆盖哈希校验与版本输出。`--tsubasa-bin`、`--tsubasa-url` 只是更换**同一份固定字节**的来源，不能用来安装别的版本；任何不匹配的候选都会在写入前被拒绝。
 - 服务端参数：`ExecStart` 保持 `-fec -obfs -streams -multi -peers … -transport udp` 并追加
-  **`-firewall=false`**（原因见 §4.3）。`313.05` 的 `-mesh`、`-update` 默认关闭，保持关闭：
+  **`-firewall=false`**（原因见 §4.3）。上游的 `-mesh`、`-update` 默认关闭，保持关闭：
   不启用 mesh 网络、不允许程序自更新替换二进制（本脚本严格锁 SHA-256）。
 - **UDP obfs 前缀变化**：313.05 起 UDP 下 obfs 默认不再加 `17 03 03` TLS record 前缀
   （`obfs-prefix` 默认 `auto` = UDP 下无前缀，对端两种前缀都能读）。生成的 TOML **不写**
@@ -52,8 +56,7 @@ Debian 12/13、systemd、nftables，以及带 `/dev/net/tun` 的 Linux 主机。
 | --- | --- |
 | systemd 服务 | `tsubasa-stream.service`（`Type=exec`，`Restart=on-failure`，带 `CAP_NET_ADMIN CAP_NET_RAW`、`DeviceAllow=/dev/net/tun rw`） |
 | 防火墙加载单元 | `tsubasa-stream-firewall.service`（只加载/删除自己的表） |
-| DNS 转发器地址单元 | `tsubasa-stream-dns-addr.service`（给 `tsubasa-stream` TUN 接口添加 `10.10.0.254/32`） |
-| DNS 转发器服务 | `tsubasa-stream-dns.service`（`/opt/tsubasa/tsubasa-stream/tsubasa-stream-dns.py`，仅监听隧道地址的 UDP 53，无 DoT/853；上游 `1.1.1.1`、`8.8.8.8`） |
+| 可选 DNS 转发器（仅 `--dns-forwarder`） | `tsubasa-stream-dns-addr.service`（给 `tsubasa-stream` TUN 接口添加 `10.10.0.254/32`）与 `tsubasa-stream-dns.service`（`/opt/tsubasa/tsubasa-stream/tsubasa-stream-dns.py`，仅监听隧道地址的 UDP 53，无 DoT/853；上游 `1.1.1.1`、`8.8.8.8`）；**默认不安装** |
 | 二进制 | `/opt/tsubasa/tsubasa-stream/tsubasa-tun`（root:root，0755） |
 | 许可文件 | `/opt/tsubasa/tsubasa-stream/LICENSE`、`NOTICE`（root:root，0644） |
 | 状态目录 | `/etc/tsubasa-stream/`（0700）：`state`、`peers.toml`、`nftables.nft`、`devices/<name>` |
@@ -88,7 +91,7 @@ sudo bash server/deploy-tsubasa-stream.sh install --dry-run
 # 正式安装（默认安装第一台 phone-01，生成 TOML + QR PNG）
 sudo bash server/deploy-tsubasa-stream.sh install --server-host vpn.example.net
 
-# 使用已校验的本地 313.05 二进制（离线/镜像场景）
+# 使用已校验的本地 313.43 二进制（离线/镜像场景）
 sudo bash server/deploy-tsubasa-stream.sh install \
   --tsubasa-bin /path/to/tsubasa-tun \
   --server-host vpn.example.net --device phone-01
@@ -114,8 +117,9 @@ sudo bash server/deploy-tsubasa-stream.sh uninstall
 ```
 
 `install` 选项：`--server-host HOST`、`--port PORT`、`--out-dir DIR`、
-`--device NAME`、`--tsubasa-bin PATH`、`--tsubasa-url URL`、`--dry-run`。
-`upgrade` 只接受 `--tsubasa-bin`、`--tsubasa-url`、`--dry-run`。
+`--device NAME`、`--tsubasa-bin PATH`、`--tsubasa-url URL`、`--dns-forwarder`、
+`--no-dns-forwarder`、`--dry-run`。
+`upgrade` 只接受 `--tsubasa-bin`、`--tsubasa-url`、`--dns-forwarder`、`--no-dns-forwarder`、`--dry-run`。
 所有子命令都接受 `--dry-run`；`status`、`doctor`、`show-qr` 本身只读，
 `--dry-run` 不会改变其行为。除 `status`/`doctor` 的只读观察外，实际操作均需 root。
 
@@ -123,13 +127,18 @@ sudo bash server/deploy-tsubasa-stream.sh uninstall
 
 - 再次执行同一 `install` 是幂等的：不轮换密码、不新增设备、不重启健康的未变更服务；state、`peers.toml`、客户端 TOML 保持字节一致。
 - `upgrade` 保留 server host、端口、设备、密码和 out-dir；只有二进制/unit 实际变化才重启服务。
-- `upgrade` **支持从旧 pin（如 312.25）跨版本升到当前脚本 pin（313.05）**：保留 server host、端口、
+- `upgrade` **支持从旧 pin（如 312.25 / 313.05）跨版本升到当前脚本 pin（313.43）**：保留 server host、端口、
   全部设备、密码、`tun-addr` 与 out-dir，并重新生成全部设备的客户端 TOML/二维码（只含连接
-  字段，不含 `[route]`/`[names]`）；同时重写/安装 unit（含 `-firewall=false` 与 DNS 转发器
-  unit），并在二进制或 unit 变化时重启 `tsubasa-stream.service`（只影响本脚本服务，不动
+  字段，不含 `[route]`/`[names]`）；同时重写/安装 unit（含 `-firewall=false`）；DNS 转发器
+  unit 仅在已安装或显式 `--dns-forwarder` 时处理（默认保留已安装的，不新增），并在二进制或 unit 变化时重启 `tsubasa-stream.service`（只影响本脚本服务，不动
   其它隧道/VPN 服务）。客户端与服务端需一起升级，升级后请重新扫码/导入新生成的配置。
-  跨版本完成前 `doctor` 会提示 `state` 版本不一致，升级后自检全部通过。313.05 的双端新特性
-  （如更低延迟握手、`tail-repair`、睡眠/断网最长 24h 会话保留、QUIC look 修复）需要两端同为 313.05。
+  跨版本完成前 `doctor` 会提示 `state` 版本不一致，升级后自检全部通过。313.x 的双端新特性
+  （如更低延迟握手、`tail-repair`、睡眠/断网最长 24h 会话保留、QUIC look 修复，自 313.05 引入）
+  需要两端同为 313.43。
+- **DNS 转发器可选**：`install` 默认不安装；`upgrade` 不带 DNS 选项时保留已安装的、对从未安装的
+  部署不新增；`--dns-forwarder` 强制安装旧式隧道内转发器，`--no-dns-forwarder` 只移除带本脚本
+  标记的转发器文件与 unit（外来同名文件不会被删除或覆盖）。未安装时 `doctor` 打印
+  `[ OK ] DNS forwarder not installed (not used by default)`。
 - 失败回滚：本次创建/修改的二进制、unit、nft 文件、sysctl、state、设备文件、TOML/PNG 会恢复或删除；本次启动/启用的 unit 会停止/禁用；原本活动的 unit 会重启；本次改过的 `ip_forward` 会恢复；本次新建的 nft 表会删除。apt 包不回滚。
 
 ### 4.2 为什么服务不传 `-gateway`
@@ -147,9 +156,9 @@ NAT/FORWARD 规则，进程退出时自动还原。本脚本为了让 systemd �
 - nft 文件开头是 `table inet tsubasa_stream` + `delete table inet tsubasa_stream` 再定义；它只替换自己的表，**从不 `flush ruleset`**，也不写其他表。防火墙单元 `ExecStop` 只删除 `table inet tsubasa_stream`。
 - `uninstall` 删除本脚本的 sysctl 文件后，仅当记录的原值为 `0`、当前仍为 `1`、且没有其他 sysctl 配置文件启用 `ip_forward` 时，才把运行时值恢复为 `0`；若原值本来就是 `1`，或发现其他配置也启用转发，则保持 `1` 并打印原因。安装失败回滚则恢复本次改前的实际值。
 
-### 4.3 为什么 313.05 必须显式传 `-firewall=false`
+### 4.3 为什么必须显式传 `-firewall=false`
 
-上游 313.05 给 `tsubasa-tun` server 新增了 `-firewall` 开关且**默认 `true`**。按官方文档与源码：
+上游自 313.05 起给 `tsubasa-tun` server 新增了 `-firewall` 开关且**默认 `true`**。按官方文档与源码：
 
 - 开启时进程会自己创建一张 nft 表 `tsubasa_<PORT>`（按源限速陌生流量、防小包 flood）；
 - 会向宿主机现有的 iptables/nft/firewalld **拒绝链中插入放行规则**（放行本服务端口和隧道转发）；
@@ -185,8 +194,8 @@ sysctl 和 SIGHUP 有完整生命周期管理。如果任由进程自己再开�
 
 脚本**不再生成** `[route]`（`domestic` / `split` / `direct` / `ipv6`）、`[names]`、`[apps]`、
 `[gateway]` 等客户端策略表。联网方式由 Android App 选择并保存：全局上网 / 中国直连；
-中国直连下还有 DNS 入口（隧道 / 自建）和高级用户规则。首次使用默认 **中国直连 + DNS 入口
-“隧道”**，连接期间不能切换，需要先断开。扫码导入后，App 在连接时把当前分流策略与这份
+中国直连下还有 DNS 入口（默认 / 自建）和高级用户规则。首次使用默认 **中国直连 + DNS 入口
+“默认”**，连接期间不能切换，需要先断开。扫码导入后，App 在连接时把当前分流策略与这份
 连接配置合并成最终 TOML 交给 Yamabiko 核心。因此二维码只包含连接配置（含密码），不含
 路由偏好；改联网方式或换手机都不需要服务器重新生成配置。
 
@@ -220,13 +229,16 @@ udp = false
 所有设备的 TOML/二维码。旧版服务器生成的 TOML 若带 `[route]`/`[names]`，App 会拒绝并提示
 `该配置包含旧版服务端的 [route]/[names] 表，请升级服务端后重新生成配置。` 不再迁移或
 原样保留。App 侧的中国直连使用内置双名单（`cn-proxy.txt` / `cn-direct.txt`）加
-`domestic = "cn"` 的 IP 级兜底，并由本脚本安装的隧道 DNS 转发器（默认 DNS 入口“隧道”，
-`10.10.0.254`）提供纯 UDP 53 解析；`[apps]` 按应用分流与 `socks-listen` 在当前
-VpnService 适配器模式仍不支持。
+`domestic = "cn"` 的 IP 级兜底；DNS 入口“默认”把查询经隧道送到公共无 DoT 解析器
+（UltraDNS/Vercara `156.154.70.1` + `156.154.71.1`），**不需要服务端转发器**；“自建”由
+手机直连用户自己的公网解析器（出口 IP 不会出现在 DNS 查询中）。旧持久化值 `tunnel` /
+`config` 解码为“默认”。`[apps]` 按应用分流与 `socks-listen` 在当前 VpnService 适配器模式
+仍不支持。
 
-配置里的 `dns = ["1.1.1.1", "8.8.8.8"]` 行保持不变；App 选择 DNS 入口“隧道”或“自建”时，
-只改变下发给 Android 系统的解析器地址，不改写 TOML 的 `dns` 行。隧道转发器只监听纯 UDP 53，
-不提供 853 端口的 DoT；中国直连下由它回答系统 DNS，名称台才能读到 UDP 53 查询并应用名单。
+配置里的 `dns = ["1.1.1.1", "8.8.8.8"]` 行保持不变；App 选择 DNS 入口“默认”或“自建”时，
+只改变下发给 Android 系统的解析器地址，不改写 TOML 的 `dns` 行。默认入口的公共解析器只提供
+纯 UDP 53、不提供 853 的 DoT，中国直连下由核心把查询经隧道送达，名称台才能读到 UDP 53
+查询并应用名单。旧式的隧道内转发器（`10.10.0.254`）仅在显式 `--dns-forwarder` 时安装。
 
 ### 5.3 二维码内容（冻结协议）
 
@@ -260,7 +272,7 @@ Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)
 来源优先级：使用归档安装时，解压归档自带的 `LICENSE`/`NOTICE`；使用
 `--tsubasa-bin`、已有二进制或镜像归档缺少这些文件时，写入脚本内置的完整
 PolyForm Noncommercial 1.0.0 文本和上游 Required Notice（上游
-  <https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.05>）。`doctor` 会检查
+  <https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.43>）。`doctor` 会检查
 这两个文件存在、为 root 所有且模式 0644，并检查文本包含许可名和 Required Notice。
 
 PolyForm Noncommercial 1.0.0 仅允许非商业用途；商业使用需向许可人另行取得许可。
@@ -278,9 +290,9 @@ bash -n server/deploy-tsubasa-stream.sh server/tests/test-deploy-tsubasa-stream.
 shellcheck -S warning server/deploy-tsubasa-stream.sh server/tests/test-deploy-tsubasa-stream.sh
 ```
 
-结果（2026-12-25，路由策略归属 App 后重跑；此前 2026-12-24 为 310 项通过）：
+结果（2026-12-29，升级 313.43 后重跑；此前 2026-12-25 为 334 项通过）：
 
-- **334 项断言通过，0 失败**（含跨版本 upgrade 与 `-firewall=false` 断言）；`bash -n` 两个脚本均通过；`shellcheck -S warning` 0 warning。
+- **476 项断言通过，0 失败**（含跨版本 upgrade、`-firewall=false` 与可选 DNS 转发器断言）；`bash -n` 两个脚本均通过；`shellcheck -S warning` 0 warning。
 - 覆盖：参数解析（未知命令/选项、端口/主机/设备名非法）；TOML 解析与字段——顶层键集合固定为
   `password`/`exits`/`active`/`transport`/`tun-addr`/`dns`/`fec`/`obfs`/`streams`，并断言生成的
   TOML 不含 `[route]`/`[names]`/`[apps]`/`[gateway]` 表及 `domestic`/`split` 策略（`new-device`
@@ -293,15 +305,21 @@ shellcheck -S warning server/deploy-tsubasa-stream.sh server/tests/test-deploy-t
   外来 unit/state/nft 表/端口/TUN 接口/二进制/symlink 冲突保护；
   卸载只删除本脚本资源、恢复 `ip_forward`、保留导出的客户端配置、第二次卸载幂等；
   共享 `/opt/tsubasa/tsubasa-tun`、`tsubasa-wg*`、`tsubasa-test-*`、`sing-box` 与外部 nft 表全程未改动；
-  归档 `LICENSE`/`NOTICE` 提取与内置回退、doctor 篡改检测。
+  归档 `LICENSE`/`NOTICE` 提取与内置回退、doctor 篡改检测；
+  DNS 转发器默认不安装（`install` 不带 `--dns-forwarder` 时无转发器文件/单元）、`--dns-forwarder` 显式安装、
+  `upgrade` 保留已安装的转发器、`--no-dns-forwarder` 只移除带标记的文件（外来同名文件保留），
+  `doctor` 未安装时打印 `[ OK ] DNS forwarder not installed (not used by default)`。
 - 测试全部在临时根目录中用 shell 函数 stub `systemctl`/`nft`/`ss`/`ip`/`sysctl`/`apt-get`/`curl`/`wget`，
   使用假的 `tsubasa-tun` 脚本并覆盖预期 SHA-256；只有 `qrencode`/`zbarimg`/`python3` 是真实工具。
   因此离线测试验证的是安装脚本逻辑，不是真实内核 TUN/数据转发。
-- 本次（2026-12-25）**未**在 165/the server 重新安装，也未做真机扫码/分流验证；`new-device`、`upgrade`
+- 本次（2026-12-29）**未**重新在真实服务器安装，也未做真机扫码/分流验证；`new-device`、`upgrade`
   与 rollback 路径只经过上述离线测试。服务器生成的配置不含 `[route]`，App 侧的联网方式/
   DNS 入口/用户规则合并、中国直连效果与 DNS/IPv6 不泄漏需由 App 测试与真机验证覆盖。
-- 2026-12-27 起脚本随服务端安装隧道 DNS 转发器（`10.10.0.254`，纯 UDP 53，无 DoT/853）；
-  `doctor` 会检查两个转发器单元、转发器地址、UDP 53 应答与 853 不提供 DoT。
+- 2026-12-29 起 DNS 转发器改为**可选**：`install` 默认不安装（App 默认 DNS 入口用经隧道转发的
+  公共解析器，不需要它）；`--dns-forwarder` 显式安装旧式隧道内转发器（`10.10.0.254`，纯 UDP 53，
+  无 DoT/853）；`upgrade` 保留已安装的；`--no-dns-forwarder` 只移除带本脚本标记的文件与单元。
+  已安装时 `doctor` 检查两个转发器单元、转发器地址、UDP 53 应答与 853 不提供 DoT；未安装时打印
+  `[ OK ] DNS forwarder not installed (not used by default)`。
 
 ### 7.2 165 隔离端口真实安装（已执行并清理）
 
@@ -396,9 +414,9 @@ sudo ss -lunp | grep 18447
 - 端口冲突：换 `--port`；脚本不会停止占用该端口的其他服务。
 - `open TUN`/`/dev/net/tun` 缺失：VPS 控制面板开启 TUN/TAP；容器需 `--device /dev/net/tun` 与相应 capability。
 - 手机扫码后不自动连接是设计行为：APK 先校验并预览，用户确认后才保存/连接；解析失败不会自动连接。
-- 中国直连下国内站绕远或名单不生效：确认首页“DNS 入口”为“隧道”（或可用的“自建”纯 UDP 53
-  解析器），并确认服务端已升级、`doctor` 中 DNS 转发器单元为 active、`10.10.0.254:53` 可应答
-  且 853 无 DoT；不要使用 `10.10.0.1`。
+- 中国直连下国内站绕远或名单不生效：确认首页“DNS 入口”为“默认”（或可用的“自建”公网纯 UDP 53
+  解析器），并确认服务端已升级到 313.43、`doctor` 通过。默认入口不需要服务端转发器；若显式启用了
+  可选转发器，再确认转发器单元为 active、`10.10.0.254:53` 可应答且 853 无 DoT。
 - 卸载后客户端配置仍在 out-dir：这是有意保留，请手动销毁；重新安装会生成新密码，旧配置失效。
 
 ## 9. 相关文件

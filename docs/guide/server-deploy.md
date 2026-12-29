@@ -1,18 +1,19 @@
-# 服务端安装、升级与安全说明（tsubasa-tun 313.05）
+# 服务端安装、升级与安全说明（tsubasa-tun 313.43）
 
-本文对应公开仓库的 `server/deploy-tsubasa-stream.sh`（`tsubasa-tun 313.05`）。脚本设计目标：**只管理自己这一份资源，绝不影响同一台服务器上的其它服务**。
+本文对应公开仓库的 `server/deploy-tsubasa-stream.sh`（`tsubasa-tun 313.43`）。脚本设计目标：**只管理自己这一份资源，绝不影响同一台服务器上的其它服务**。
 
 ## 1. 固定的版本与哈希
 
 | 项目 | 值 |
 | --- | --- |
-| 版本 | `tsubasa-tun 313.05`（wire protocol 2，generation 310；可与 310/312 客户端互通） |
-| linux-amd64 归档 SHA-256 | `1f933f51f209799c05dcd6e185f9537d0cee3c7579fdb1b1594e8083e575e0b9` |
-| linux-amd64 `tsubasa-tun` SHA-256 | `40264510f81234fac3ce98184633219e4b2f2d7b35d629fb9d89f6a1d7ef4736` |
-| linux-arm64 归档 SHA-256 | `383af906033123ada0805462d4193f91bc6bd2151b053a78883da6e5521f99cd` |
-| linux-arm64 `tsubasa-tun` SHA-256 | `ffbcab704f06ff8b6c43f3abe303167340ee3f4f65b24af9a2b192ccf6c1f310` |
+| 版本 | `tsubasa-tun 313.43`（wire protocol 2，generation 310；可与 310/312 客户端互通） |
+| linux-amd64 归档 SHA-256 | `7602b5024d66b56d0b546d570c5fe7ea928478d445b0319ab530f4db08e890ae` |
+| linux-amd64 `tsubasa-tun` SHA-256 | `18b40c89d8d9f7c409e771290a0ba9bc9ad5b3cd671a638f21e1580ac78be4e4` |
+| linux-arm64 归档 SHA-256 | `b46975a6e4e631561d805ec0cbf4b2b7e7526247db7478835fb0f6bb0d698d6e` |
+| linux-arm64 `tsubasa-tun` SHA-256 | `e6bc249cbfcff4296b0d8ff1aec51e70c5a8aed648fd75a47c098eeaad0f61e1` |
 
-归档哈希对应上游 2026-12-27 08:04 UTC 重建后的官方 `SHA256SUMS-313.05`（含 `14fe23b` socket 修复）。
+归档哈希对应上游 2026-12-28 发布的官方 v313.43 Release；官方 `SHA256SUMS-313.43` 文件自身的
+SHA-256 为 `cf76ce492cb23249552ca9e7a695f4420dc31db47a5d14a5554f7383b925a521`。
 
 `--tsubasa-bin` / `--tsubasa-url` 只用于替换**同一份固定字节**的获取来源；哈希或 `-version` 输出不符会在写入前拒绝。
 
@@ -21,6 +22,7 @@
 | 资源 | 值 |
 | --- | --- |
 | systemd 服务 | `tsubasa-stream.service`（主服务）与 `tsubasa-stream-firewall.service`（只加载/删除自己的 nft 表） |
+| 可选 DNS 转发器（仅 `--dns-forwarder`） | `tsubasa-stream-dns-addr.service`（给 TUN 加 `10.10.0.254/32`）与 `tsubasa-stream-dns.service`（只监听隧道地址 UDP 53，无 DoT/853）；**默认不安装** |
 | 二进制与许可 | `/opt/tsubasa/tsubasa-stream/tsubasa-tun`、`LICENSE`、`NOTICE`（0755 / 0644） |
 | 状态与凭据目录 | `/etc/tsubasa-stream/`（0700）：`state`、`peers.toml`、`nftables.nft`、`devices/<name>` |
 | nftables 表 | 仅 `table inet tsubasa_stream`（从不 `flush ruleset`，不修改宿主机其它表） |
@@ -60,10 +62,14 @@ sudo bash server/deploy-tsubasa-stream.sh show-qr phone-01
 sudo bash server/deploy-tsubasa-stream.sh new-device laptop
 sudo bash server/deploy-tsubasa-stream.sh show-qr laptop
 
-# 从旧版本（如 310.34 / 312.25）原地升级二进制到本脚本固定的 313.05
+# 从旧版本（如 310.34 / 312.25 / 313.05）原地升级二进制到本脚本固定的 313.43
 sudo bash server/deploy-tsubasa-stream.sh upgrade --dry-run
 sudo bash server/deploy-tsubasa-stream.sh upgrade
 sudo bash server/deploy-tsubasa-stream.sh doctor
+
+# 可选：显式安装旧式隧道内 DNS 转发器（10.10.0.254:53，纯 UDP）；或只移除带本脚本标记的文件
+sudo bash server/deploy-tsubasa-stream.sh install --server-host 203.0.113.10 --dns-forwarder
+sudo bash server/deploy-tsubasa-stream.sh upgrade --no-dns-forwarder
 
 # 卸载（保留 /root/tsubasa-stream-configs 下导出的 TOML/PNG，请手动销毁）
 sudo bash server/deploy-tsubasa-stream.sh uninstall --dry-run
@@ -74,12 +80,19 @@ sudo bash server/deploy-tsubasa-stream.sh uninstall
 
 - `upgrade` 会保留原有 `server-host`、端口、设备名、密码、`tun-addr`、`peers.toml` 和客户端 TOML，只替换固定版本的新二进制并更新 unit（加 `-multi -firewall=false` 等参数），随后重启 **且仅重启 `tsubasa-stream.service`**。
 - 脚本刻意只通过重载自己的 nft 表（`delete table inet tsubasa_stream` 后重建该表）来更新防火墙，不会触碰宿主机其他 `nft` 表。
+- **DNS 转发器可选**：`install` 默认不安装（App 默认 DNS 入口用经隧道转发的公共解析器，不需要它）；
+  `upgrade` 不带选项时保留已安装的转发器、对从未安装的部署不新增；`--dns-forwarder` 强制安装，
+  `--no-dns-forwarder` 只移除带本脚本标记的转发器文件与 unit（外来同名文件不会被删除或覆盖）。
 
 ## 4. 客户端配置归属
 
 服务器只生成连接/传输字段（`password`、`exits`、`transport`、`tun-addr`、`dns`、`[fec]`、`[obfs]`、`[streams]`）。
 
-分流规则（全局 / CN 直连 / 自定义规则）**由 Android App 决定**并存在手机本地。App 连接时用 `RoutePolicy.merge` 把当前分流策略作为 `[route]` / `[names]` 合并进连接配置传给 Yamabiko 核心；服务端生成的 TOML 不包含 `[route]`、`[names]`、`[apps]` 或 `[gateway]`。
+分流规则（全局上网 / 中国直连，以及中国直连下的“高级规则”）**由 Android App 决定**并存在手机本地。App 连接时用 `RoutePolicy.merge` 把当前分流策略作为 `[route]` / `[names]` 合并进连接配置传给 Yamabiko 核心；服务端生成的 TOML 不包含 `[route]`、`[names]`、`[apps]` 或 `[gateway]`。
+
+DNS 入口同样由 App 选择：**默认** = 经隧道转发的公共无 DoT 解析器（UltraDNS/Vercara
+`156.154.70.1` + `156.154.71.1`，不需要服务端转发器）；**自建** = 手机直连用户自己的公网解析器
+（出口 IP 不会出现在 DNS 查询中）。旧持久化值 `tunnel` / `config` 解码为“默认”。
 
 ## 5. 安全与并发注意事项
 

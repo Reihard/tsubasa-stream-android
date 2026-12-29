@@ -8,6 +8,8 @@
 > 非官方第三方移植。核心引擎 [Yamabiko](https://github.com/AFK-in-RL/yamabiko) 与 Tsubasa 由 AFK-in-RL 维护；
 > 本项目只做 Android 适配、服务端部署脚本和分流策略。
 
+> 最新正式版：**313.43-100002** — [Release stream-v313.43-100002](https://github.com/Reihard/tsubasa-stream-android/releases/tag/stream-v313.43-100002)。
+
 ---
 
 ## 为什么做这个
@@ -65,7 +67,7 @@ DoT 是一条 TCP 流，核心把它当普通流量送进隧道；而分流判�
 
 ```
 联网方式   [全局上网]  [中国直连 ✓]
-DNS 入口   [隧道 ✓]  [自建]            ← 只在"中国直连"下出现
+DNS 入口   [默认 ✓]  [自建]            ← 只在"中国直连"下出现
 ▸ 高级规则（0 条）                       ← 默认折叠
 ```
 
@@ -82,12 +84,16 @@ DNS 入口   [隧道 ✓]  [自建]            ← 只在"中国直连"下出现
 
 既然系统会把 VPN 的 DNS 升级成 DoT，那就给系统一个**它无法升级**的地址——一个只回明文 UDP 53、853 端口不开的解析器。
 
-- **隧道**（默认）：指向**出口服务器隧道网段内**的转发器 `10.10.0.254`，由服务器脚本随服务端一起安装。查询经隧道到达，
-  不会被污染，也不会被升级；服务器用它自己干净的视角向上游解析。**零配置，装完即用。**
-- **自建**：填一个你自己的解析器 IP（公网、纯 UDP 53、无 DoT）。适合服务器不方便装转发器、或想用另一台机器解析的场景。
+- **默认**：系统 DNS 指向两个不提供 DoT 的公共解析器——UltraDNS（Vercara）`156.154.70.1` + `156.154.71.1`，纯 UDP 53。
+  核心把查询**经隧道**送到服务器，由服务器向上游解析；查询不会被污染，也不会被升级。**服务器不需要任何转发器**，装完即用。
+- **自建**：填一个**你自己服务器上的公网 IPv4**（任意解析器，只要 53 端口以明文 UDP 回答、853 不提供合法 DoT 证书）。
+  查询由手机**直连**该地址、不进隧道，出口 IP 不会出现在 DNS 查询中。
+
+旧版本保存的 `tunnel` / `config` 值会解码为"默认"。服务器脚本的 DNS 转发器改为**可选**：`install` 默认不安装，
+`upgrade` 保留已安装的；`--dns-forwarder` 显式安装，`--no-dns-forwarder` 只移除脚本带标记的文件。
 
 **DNS 真实的分工**（这部分由核心完成，不需要配置）：命中国内名单的域名 → 阿里 `223.5.5.5` / 腾讯 `119.29.29.29` 直连解析，
-拿到国内 CDN 的本地 IP；其余域名 → 经隧道解析，拿到干净 IP。国内域名用国内 DNS、国外域名用国外 DNS，各走各的。
+拿到国内 CDN 的本地 IP；其余域名 → 经隧道以明文 UDP 53 到达默认公共解析器，拿到干净 IP。国内域名用国内 DNS、国外域名用国外 DNS，各走各的。
 
 ### 高级规则：给名单打补丁
 
@@ -104,12 +110,16 @@ DNS 入口   [隧道 ✓]  [自建]            ← 只在"中国直连"下出现
 
 - 扫码 / 导入 TOML / 粘贴配置码三种导入方式；配置用 Android Keystore AES-GCM 加密保存，不显示密码，不进备份。
 - 服务端脚本：`install` / `upgrade` / `status` / `doctor` / `new-device` / `show-qr` / `uninstall`，全部支持 `--dry-run`。
-  只管理自己的 `tsubasa-stream` 资源，不动服务器上的其它服务；`doctor` 检查 28 项（含 DNS 转发器是否在听、是否真的能答、是否开了 DoT）。
-- 适配 313.05 的 `PacketFlow.ChangeSettings`，网络切换时核心可自行重连续传。
+  只管理自己的 `tsubasa-stream` 资源，不动服务器上的其它服务；`doctor` 自检覆盖服务、防火墙、TUN、DNS 与许可
+  （默认安装不再装转发器；显式启用可选转发器时，还会检查它是否在听、能否应答、是否开了 DoT）。
+- 核心已升级到 Tsubasa / Yamabiko **313.43**（Yamabiko commit `00dd9aa…`）；保留 313.05 的 `PacketFlow.ChangeSettings` 适配，
+  网络切换时核心可自行重连续传。
 
 ---
 
 ## 真机数据
+
+> 下表是 **313.05 时期**的真机测量，保留作为历史数据；313.43 的本地门禁见[构建](#构建)与发布说明。
 
 Sony H8296 · Android 10 · **私人 DNS 保持"自动"**（最难、也最真实的场景）
 
@@ -135,17 +145,18 @@ sudo bash server/deploy-tsubasa-stream.sh install --dry-run --server-host vpn.ex
 sudo bash server/deploy-tsubasa-stream.sh install --server-host vpn.example.net             # 正式安装
 sudo bash server/deploy-tsubasa-stream.sh show-qr phone-01                                   # 手机扫这个（等同密钥）
 sudo bash server/deploy-tsubasa-stream.sh new-device tablet                                 # 再加一台
-sudo bash server/deploy-tsubasa-stream.sh doctor                                            # 28 项自检
+sudo bash server/deploy-tsubasa-stream.sh doctor                                            # 自检
 ```
 
-安装会一并部署隧道内 DNS 转发器（`10.10.0.254:53`，纯 UDP，无 853），所以 App 的默认设置装完就能用。
+安装默认**不再**部署 DNS 转发器：默认 DNS 入口使用经隧道转发的公共解析器，不需要服务器转发器。
+需要旧式的隧道内转发器（`10.10.0.254:53`，纯 UDP，无 853）时可加 `--dns-forwarder`。
 完整说明见[服务器安装指南](docs/guide/stream-server-install.md)。
 
 ### 2. 手机
 
 1. 安装签名 release APK（见 [Releases](https://github.com/Reihard/tsubasa-stream-android/releases)），或自行构建。
 2. 打开 App → **扫码连接** → 扫服务器二维码 → 确认预览（不显示密码）→ 保存。
-3. **直接点"连接 VPN"**。默认就是中国直连 + 隧道 DNS，不需要改任何设置。
+3. **直接点"连接 VPN"**。默认就是中国直连 + 默认 DNS 入口，不需要改任何设置。
 4. 需要时再展开"高级规则"补几条；换服务器时重新扫码即可，分流设置保留。
 
 二维码与配置文件等同密码：不要截图、不要发到聊天或提交到仓库。
@@ -158,14 +169,14 @@ JDK 17 · Android SDK 35 · NDK 28.2.13676358 · Go 1.27.x
 
 ```bash
 bash scripts/build-stream-apk.sh --all                 # debug + unsigned release + 单测 + lint
-bash scripts/build-stream-apk.sh --all --build-number 100001
+bash scripts/build-stream-apk.sh --all --build-number 100002
 ```
 
 产物在 `artifacts/stream-android/`，附 `SHA256SUMS` 与 `build-info.json`。签名 release 需设置 `TSUBASA_STREAM_KEYSTORE*` 环境变量（不进仓库）。
 CI 从锁定的上游提交重建 AAR 作为门禁，`stream-v*` tag 触发签名发布。详见[发布与 CI](docs/guide/stream-release.md)。
 
 ```bash
-sudo bash server/tests/test-deploy-tsubasa-stream.sh   # 服务端脚本离线测试（334 项）
+sudo bash server/tests/test-deploy-tsubasa-stream.sh   # 服务端脚本离线测试（476 项）
 sudo bash tests/stream-release/check-apk.sh <apk> debug
 sudo bash tests/stream-release/routing-roundtrip.sh    # 服务端 TOML → 二维码 → 真实解码 → App 合并 → 独立 tomllib 校验
 ```
@@ -177,7 +188,7 @@ sudo bash tests/stream-release/routing-roundtrip.sh    # 服务端 TOML → 二�
 | 路径 | 作用 |
 | --- | --- |
 | `stream-android/` | Android 源码（`dev.reihard.tsubasa.stream`），内置两份名单在 `app/src/main/assets/` |
-| `server/deploy-tsubasa-stream.sh` | 服务器安装/升级/状态/自检/二维码/卸载，含 DNS 转发器部署 |
+| `server/deploy-tsubasa-stream.sh` | 服务器安装/升级/状态/自检/二维码/卸载，含可选 DNS 转发器 |
 | `server/tests/` | 服务端脚本离线测试 |
 | `scripts/build-stream-apk.sh` | 构建、测试、lint、APK 反查 |
 | `scripts/gen-cn-direct-list.py` · `check-cn-direct-list.py` | 名单生成与校验（确定性可复现） |

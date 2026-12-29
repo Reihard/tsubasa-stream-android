@@ -8,6 +8,8 @@ One goal: **on a mainland-China network line, be fast, stay up, stay hard to fin
 > Unofficial third-party port. The core engine [Yamabiko](https://github.com/AFK-in-RL/yamabiko) and Tsubasa are maintained by AFK-in-RL;
 > this project only provides the Android adaptation, the server deployment script and the routing policy.
 
+> Latest release: **313.43-100002** — [Release stream-v313.43-100002](https://github.com/Reihard/tsubasa-stream-android/releases/tag/stream-v313.43-100002).
+
 ---
 
 ## Why this exists
@@ -67,7 +69,7 @@ Client and server **upgrade together**, and the server regenerates device profil
 
 ```
 Networking   [Global]  [China direct ✓]
-DNS entry    [Tunnel ✓]  [Custom]        ← only under "China direct"
+DNS entry    [Default ✓]  [Custom]        ← only under "China direct"
 ▸ Advanced rules (0)                       ← collapsed by default
 ```
 
@@ -85,12 +87,16 @@ domains are marked direct — both ahead of the probe. Lists come from [v2fly/do
 
 Since the system upgrades the VPN's DNS to DoT, hand it an address **it cannot upgrade** — a resolver that answers plain UDP 53 only and does not listen on 853.
 
-- **Tunnel** (default): points at a forwarder **inside the exit server's tunnel network**, `10.10.0.254`, installed together with the server by the server script.
-  Queries travel inside the tunnel — not poisonable, not upgradable — and the server resolves them from its own clean vantage point. **Zero configuration.**
-- **Custom**: your own resolver IP (public, plain UDP 53, no DoT). For when the server cannot run a forwarder, or you want another machine to resolve.
+- **Default**: points at two public resolvers that offer no DoT — UltraDNS (Vercara) `156.154.70.1` + `156.154.71.1`, plain UDP 53.
+  The core carries the queries **through the tunnel** to the server, which resolves them upstream — not poisonable, not upgradable. **No server-side forwarder is needed**, and it works right after install.
+- **Custom**: a **public IPv4 address on your own server** (any resolver, as long as it answers plain UDP 53 and presents no valid DoT certificate on 853).
+  The phone reaches it **directly**, outside the tunnel, so the exit IP never appears in DNS queries.
+
+Legacy persisted `tunnel` / `config` values decode to "Default". The server script's DNS forwarder is now **optional**: `install` does not install one by default,
+`upgrade` keeps an already-installed one, `--dns-forwarder` installs it explicitly, and `--no-dns-forwarder` removes only files carrying the script's marker.
 
 **How DNS actually splits** (done by the core, nothing to configure): names on the domestic list → Alibaba `223.5.5.5` / Tencent `119.29.29.29` directly,
-yielding local CDN IPs; everything else → resolved through the tunnel, yielding clean IPs. Domestic names use domestic DNS, foreign names use foreign DNS.
+yielding local CDN IPs; everything else → plain UDP 53 through the tunnel to the default public resolvers, yielding clean IPs. Domestic names use domestic DNS, foreign names use foreign DNS.
 
 ### Advanced rules: patching the lists
 
@@ -107,12 +113,16 @@ Measured on the device: adding `suffix,bilibili.com,proxy` moved Bilibili from d
 
 - Three import paths (QR / TOML file / pasted enrollment code); the profile is stored encrypted with Android Keystore AES-GCM, never shows the password, excluded from backup.
 - Server script: `install` / `upgrade` / `status` / `doctor` / `new-device` / `show-qr` / `uninstall`, all with `--dry-run`.
-  It manages only its own `tsubasa-stream` resources and leaves other services on the host alone; `doctor` runs 28 checks (including that the DNS forwarder listens, really answers, and does not offer DoT).
-- Adapts 313.05's `PacketFlow.ChangeSettings`; on a network change the core reconnects by itself and keeps streams.
+  It manages only its own `tsubasa-stream` resources and leaves other services on the host alone; `doctor` covers the service, firewall, TUN, DNS and licences
+  (no forwarder is installed by default; when the optional forwarder is enabled it also checks that it listens, really answers, and does not offer DoT).
+- Core upgraded to Tsubasa / Yamabiko **313.43** (Yamabiko commit `00dd9aa…`); keeps the 313.05 `PacketFlow.ChangeSettings` adaptation,
+  so on a network change the core reconnects by itself and keeps streams.
 
 ---
 
 ## Real-device results
+
+> The table below is **313.05-era** device measurement, kept as historical data. The 313.43 local gates are under [Building](#building) and in the release notes.
 
 Sony H8296 · Android 10 · **Private DNS left on "automatic"** (the hardest, and the realistic, case)
 
@@ -138,17 +148,18 @@ sudo bash server/deploy-tsubasa-stream.sh install --dry-run --server-host vpn.ex
 sudo bash server/deploy-tsubasa-stream.sh install --server-host vpn.example.net             # install
 sudo bash server/deploy-tsubasa-stream.sh show-qr phone-01                                   # scan this on the phone (it is a secret)
 sudo bash server/deploy-tsubasa-stream.sh new-device tablet                                 # add another device
-sudo bash server/deploy-tsubasa-stream.sh doctor                                            # 28 self-checks
+sudo bash server/deploy-tsubasa-stream.sh doctor                                            # self-check
 ```
 
-The install also deploys the in-tunnel DNS forwarder (`10.10.0.254:53`, plain UDP, nothing on 853), so the app's defaults work right away.
+The install does **not** deploy a DNS forwarder by default: the default DNS entry uses public resolvers carried through the tunnel, so no server-side forwarder is needed.
+If you want the old in-tunnel forwarder (`10.10.0.254:53`, plain UDP, nothing on 853), pass `--dns-forwarder`.
 Full details in the [server install guide](docs/guide/stream-server-install.md).
 
 ### 2. Phone
 
 1. Install the signed release APK (see [Releases](https://github.com/Reihard/tsubasa-stream-android/releases)) or build it yourself.
 2. Open the app → **Scan to connect** → scan the server QR → confirm the preview (password hidden) → save.
-3. **Just tap "Connect".** China direct + tunnel DNS is the default; nothing to change.
+3. **Just tap "Connect".** China direct + the default DNS entry is the default; nothing to change.
 4. Add a few rules under "Advanced rules" if you need them; when you change servers, scan again — routing settings stay.
 
 The QR code and profile files are as sensitive as a password: no screenshots, no pasting into chats or commits.
@@ -161,14 +172,14 @@ JDK 17 · Android SDK 35 · NDK 28.2.13676358 · Go 1.27.x
 
 ```bash
 bash scripts/build-stream-apk.sh --all                 # debug + unsigned release + unit tests + lint
-bash scripts/build-stream-apk.sh --all --build-number 100001
+bash scripts/build-stream-apk.sh --all --build-number 100002
 ```
 
 Artifacts land in `artifacts/stream-android/` with `SHA256SUMS` and `build-info.json`. A signed release needs the `TSUBASA_STREAM_KEYSTORE*` environment variables (never committed).
 CI rebuilds the AAR from the pinned upstream commit as a gate; a `stream-v*` tag triggers the signed release. See [release & CI](docs/guide/stream-release.md).
 
 ```bash
-sudo bash server/tests/test-deploy-tsubasa-stream.sh   # server script offline tests (334)
+sudo bash server/tests/test-deploy-tsubasa-stream.sh   # server script offline tests (476)
 sudo bash tests/stream-release/check-apk.sh <apk> debug
 sudo bash tests/stream-release/routing-roundtrip.sh    # server TOML → QR → real decode → app merge → independent tomllib check
 ```
@@ -180,7 +191,7 @@ sudo bash tests/stream-release/routing-roundtrip.sh    # server TOML → QR → 
 | Path | Purpose |
 | --- | --- |
 | `stream-android/` | Android sources (`dev.reihard.tsubasa.stream`); the two bundled lists live in `app/src/main/assets/` |
-| `server/deploy-tsubasa-stream.sh` | Server install / upgrade / status / doctor / QR / uninstall, including the DNS forwarder |
+| `server/deploy-tsubasa-stream.sh` | Server install / upgrade / status / doctor / QR / uninstall, including the optional DNS forwarder |
 | `server/tests/` | Offline tests for the server script |
 | `scripts/build-stream-apk.sh` | Build, tests, lint, APK verification |
 | `scripts/gen-cn-direct-list.py` · `check-cn-direct-list.py` | List generation and validation (deterministic, reproducible) |

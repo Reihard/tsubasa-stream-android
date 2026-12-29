@@ -147,7 +147,7 @@ expect(mergedCn.contains("\"list,cn-proxy.txt,proxy\"") && mergedCn.contains("\"
     }
     val corrupt = RoutePrefsCodec.decode(mapOf("mode" to "bogus", "rules" to "not-json", "direct" to "{}"))
     expect(corrupt.mode == RouteMode.CN_DIRECT && corrupt.rules.isEmpty() && corrupt.direct.isEmpty(), "corrupt prefs fallback")
-    expect(RoutePrefsCodec.decode(mapOf(RoutePrefsCodec.RESOLVER to "config")).resolver == ResolverMode.TUNNEL, "unknown resolver fallback")
+    expect(RoutePrefsCodec.decode(mapOf(RoutePrefsCodec.RESOLVER to "config")).resolver == ResolverMode.PUBLIC, "unknown resolver fallback")
     println("CODEC_OK cases=${codecCases.size}")
 
     // 7. Validation / injection / size limits (fixed messages, never echo input).

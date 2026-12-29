@@ -58,7 +58,7 @@
    - 双端 313.05 支持 1-RTT 建连、`tail-repair`（尾部丢包快速修复）、新一代交织 FEC，以及最长约 1 天的断网/休眠会话保留（旧版无流量约 2 分钟就断长连接）；
    - 支持 `look = "quic"`（把外层握手做成 Chrome 浏览器的 QUIC Initial，陌生人探测自动回落真实网站，见下节）。
 
-> **Android 真机状态说明（诚实记录）**：上述吞吐数据来自同一核心引擎的桌面 Linux `mode = "proxy"`（本地 SOCKS5）实测；Android App 使用 `VpnService` TUN + App 侧分流（`RoutePolicy.merge`）。**313.05 的 Android 真机回归目前尚未执行（NOT RUN）**，计划通过包括：空闲 CPU（验证 #3 修复在手机上是否生效）、Wi-Fi↔蜂窝切换（核心自愈 vs App 重启）、断流恢复、DNS/IPv6 泄漏与分流回归。因此 `v0.1.0`（310.34）仍是当前唯一的公开 Release，`main` 分支上的 313.05 代码在真机验收完成前属于开发预览状态。
+> **Android 真机状态说明（诚实记录）**：上述吞吐数据来自同一核心引擎的桌面 Linux `mode = "proxy"`（本地 SOCKS5）实测；Android App 使用 `VpnService` TUN + App 侧分流（`RoutePolicy.merge`）。写本节时（313.05 时期）Android 真机回归尚未执行（NOT RUN）；此后 313.05 已在 Sony H8296 / Android 10（Private DNS 自动）上完成默认策略的真机验证（见 README“真机数据”，该表是 313.05 时期的测量）。公开 Release 已有 `stream-v313.05-100001`；当前版本 **313.43** 的正式签名包已在本地构建并验证（`docs/guide/stream-release.md`），并随 Release `stream-v313.43-100002` 发布；313.43 在 Sony H8296 / Android 10 上完成单设备部分验证（连接、出口、国内直连），完整真机矩阵未跑。
 
 ## 3. 隐蔽性与域名伪装：不再依赖自签证书或 HY2 特征
 
@@ -92,11 +92,20 @@
    - 请**不要**让两台设备共用同一个设备凭据（相同 `tun-addr`）同时在线：streams TCP 流由服务端为每条流独立建立连接、不依赖 IP 区分归属，但非 streams 的 UDP/DNS 回程会被发给“最近发包活跃”的那个会话，导致另一台设备的 DNS/UDP 收不到回应（上游源码 `relay/relay.go` 对此有明确警告）。
 3. **`transport = "udp"`**：上游 313.05 移除了独立的 `tcp` 传输通道（旧配置里的 `"tcp"` 现在会静默回退为 `"udp"`）。应对 UDP 受限网络的合法取值是 `udp`、`faketcp` 或 `faketcp-auto`；系统适配器（App 的 VpnService）模式只支持 `udp`（上游 `tunnel.go` 明确拒绝非 UDP 的 `transport`）。
 
-## 5. 版本锁与上游构建的特殊说明（313.05）
+## 5. 版本锁与上游构建（313.43）
 
-上游 `v313.05` 发布当天（2026-12-27）在 07:40 UTC 首次构建，随后在 **08:04 UTC 重新构建了 Release 压缩包**，加入提交 `14fe23b`（修复 Linux 客户端在系统 socket 读缓冲不足、单核 `GOMAXPROCS=1` 时的读取不及时问题）。
+当前 `versions.lock` 固定 Tsubasa / Yamabiko **313.43**：Yamabiko tag `v313.43`（commit
+`00dd9aa243f1be993000579da4210e8cdd2ab021`），Tsubasa Go 模块 `v1.313.43`（2026-12-28 的正式
+tag，含首访名称查询与 313.34 的路由修复），Go 1.27.5。
 
-- GitHub 的 tag 和 Go module 版本号 `v1.313.5` 指向首次构建的旧提交，**不含** `14fe23b`。
-- 因此 `versions.lock` 与 CI 中的 `tsubasa` Go module 固定为上游 `v313.05` tag 内 `go.mod` 实际使用的伪版本：
-  `v1.313.6-0.20261227080004-14fe23b6c97e`。
-- 仓库内的 vendored `yamabiko.aar` 是从 Yamabiko tag `v313.05`（commit `ae31ce7755e535a6d773ce695a1a6fff30d68308`）以该固定 `tsubasa` 依赖现场用 `gomobile` 重建的，SHA-256 已写入 `versions.lock` 并在构建时强校验。
+- 仓库内的 vendored `yamabiko.aar` 是从该上游以 `gomobile` 重建的，SHA-256
+  `c68bf31eee5451910aec3882e550aa06e8e0a5e7ed4f9014058773a14186996e`（7,265,045 B），
+  `libgojni.so` `d0a65852c9faf35948159ed5b40236657c73b388c55d9e12f8c390c8e272874d`，
+  已写入 `versions.lock` 并在构建时强校验。
+
+> 历史（313.05）：上游 `v313.05` 发布当天（2026-12-27）在 07:40 UTC 首次构建，随后在
+> **08:04 UTC 重新构建了 Release 压缩包**，加入提交 `14fe23b`（修复 Linux 客户端在系统
+> socket 读缓冲不足、单核 `GOMAXPROCS=1` 时的读取不及时问题）。当时 GitHub 的 tag 和 Go module
+> 版本号 `v1.313.5` 指向首次构建的旧提交、不含 `14fe23b`，因此 `versions.lock` 与 CI 固定为
+> 上游 `v313.05` tag 内 `go.mod` 使用的伪版本 `v1.313.6-0.20261227080004-14fe23b6c97e`。
+> 313.43 已回到正常 tag `v1.313.43`。

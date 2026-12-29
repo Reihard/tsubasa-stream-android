@@ -21,8 +21,8 @@
 # 在仓库根目录，WSL Ubuntu root
 sudo bash tests/stream-release/roundtrip.sh
 sudo bash tests/stream-release/routing-roundtrip.sh
-sudo bash tests/stream-release/check-apk.sh artifacts/stream-android/tsubasa-stream-v313.05-100000-arm64-debug.apk debug
-sudo bash tests/stream-release/check-apk.sh artifacts/stream-android/tsubasa-stream-v313.05-100000-arm64-release.apk release
+sudo bash tests/stream-release/check-apk.sh artifacts/stream-android/tsubasa-stream-v313.43-100002-arm64-debug.apk debug
+sudo bash tests/stream-release/check-apk.sh artifacts/stream-android/tsubasa-stream-v313.43-100002-arm64-release.apk release
 ```
 
 可选环境变量：`JAVA_HOME`（默认自动探测 `$HOME/tsubasa-tools/jdk17`）、
@@ -48,7 +48,8 @@ sudo bash tests/stream-release/check-apk.sh artifacts/stream-android/tsubasa-str
   tomllib oracle 断言当前策略契约：默认/CN 直连 `route` 含
   `rules = [<用户规则>, "list,cn-proxy.txt,proxy", "list,cn-direct.txt,direct"]` 且
   `names = {enabled = true}`；全局 `names = {enabled = false}`（`route` 无 `rules`）；
-  旧 `[route]`/`[names]` 被拒绝，不再迁移或原样保留。`scripts/check-cn-direct-list.py`
+  旧 `[route]`/`[names]` 被拒绝，不再迁移或原样保留；旧持久化的 resolver 值 `tunnel` / `config`
+  解码为默认（PUBLIC）。`scripts/check-cn-direct-list.py`
   独立校验内置名单文件的格式、条目数、哈希与来源/许可证头。
 - `check-apk.sh` 对 **unsigned release** 把“未签名”作为状态报告而非 FAIL（脚本
   仍以 0 退出，`signed=no`）；发布门槛要求签名 release，见验收报告。对已签名

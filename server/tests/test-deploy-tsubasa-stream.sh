@@ -63,14 +63,14 @@ OUT_DIR="$DEFAULT_OUT_DIR"
 TUN_DEVICE="$TEST_ROOT/dev/net/tun"
 NFT_BIN="/usr/sbin/nft"
 
-# Test-only fake binary standing in for the pinned tsubasa-tun 313.05. The
+# Test-only fake binary standing in for the pinned tsubasa-tun 313.43. The
 # real pins remain unchanged in the script; tests override the expected hash
 # after sourcing so the installer's SHA-256 verification path is exercised.
 FAKE_BIN="$TEST_ROOT/fake/tsubasa-tun"
 cat >"$FAKE_BIN" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
-    -version) echo "tsubasa-tun 313.05 (wire protocol 2; go1.27.5 linux/amd64; test fake)" ;;
+    -version) echo "tsubasa-tun 313.43 (wire protocol 2; go1.27.5 linux/amd64; test fake)" ;;
     *) exit 0 ;;
 esac
 EOF
@@ -81,7 +81,7 @@ FAKE_BIN2="$TEST_ROOT/fake/tsubasa-tun-v2"
 cat >"$FAKE_BIN2" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
-    -version) echo "tsubasa-tun 313.05 (wire protocol 2; go1.27.5 linux/amd64; test fake v2)" ;;
+    -version) echo "tsubasa-tun 313.43 (wire protocol 2; go1.27.5 linux/amd64; test fake v2)" ;;
     *) exit 0 ;;
 esac
 EOF
@@ -92,7 +92,7 @@ FAKE_BIN3="$TEST_ROOT/fake/tsubasa-tun-v3"
 cat >"$FAKE_BIN3" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
-    -version) echo "tsubasa-tun 313.05 (wire protocol 2; go1.27.5 linux/amd64; test fake v3)" ;;
+    -version) echo "tsubasa-tun 313.43 (wire protocol 2; go1.27.5 linux/amd64; test fake v3)" ;;
     *) exit 0 ;;
 esac
 EOF
@@ -260,6 +260,7 @@ ss() {
 
 ip() {
     local raw="$*" dev
+    printf 'ip %s\n' "$raw" >>"$CALLS"
     case "$raw" in
         "-4 route show default")
             printf 'default via 192.0.2.1 dev eth0 proto static\n'
@@ -277,6 +278,15 @@ ip() {
         *"-4 -o addr show dev $TUN_IF"*)
             [[ -f "$FAKE/tsubasa_tun" ]] || return 1
             printf '5: %s    inet 10.10.0.1/24 scope global %s\n' "$TUN_IF" "$TUN_IF"
+            if [[ -f "$FAKE/dns_addr" ]]; then
+                printf '5: %s    inet 10.10.0.254/32 scope global %s\n' "$TUN_IF" "$TUN_IF"
+            fi
+            ;;
+        *"addr replace 10.10.0.254/32 dev $TUN_IF"*)
+            : >"$FAKE/dns_addr"
+            ;;
+        *"addr del 10.10.0.254/32 dev $TUN_IF"*)
+            rm -f "$FAKE/dns_addr"
             ;;
         *) return 1 ;;
     esac
@@ -418,7 +428,7 @@ reset_env() {
     FAKE_OTHER_FORWARD=0
     rm -rf -- "$OPT_ROOT" "$STATE_DIR" "$TEST_ROOT/etc" "$TEST_ROOT/root" "$TEST_ROOT/dev" \
         "$FAKE/units" "$FAKE/enabled" "$FAKE/nft" "$FAKE/udp_foreign" "$FAKE/tcp_foreign" \
-        "$FAKE/tsubasa_port" "$FAKE/tsubasa_tun" "$FAKE/dns_port" "$FAKE/ip_forward" "$FAKE/peers_reloaded" \
+        "$FAKE/tsubasa_port" "$FAKE/tsubasa_tun" "$FAKE/dns_port" "$FAKE/dns_addr" "$FAKE/ip_forward" "$FAKE/peers_reloaded" \
         "$FAKE/iface_tsubasa-stream" \
         "$TEST_ROOT/last.out" "$TEST_ROOT/last.err" "$CALLS"
     mkdir -p "$FAKE/units" "$FAKE/enabled" "$FAKE/nft" \
@@ -432,7 +442,7 @@ reset_env() {
 
     # Pre-existing resources that must never be modified by our script.
     mkdir -p "$OPT_ROOT"
-    printf 'existing shared tsubasa-tun 313.05 (fake stand-in)\n' >"$OPT_ROOT/tsubasa-tun"
+    printf 'existing shared tsubasa-tun 313.43 (fake stand-in)\n' >"$OPT_ROOT/tsubasa-tun"
     chmod 755 "$OPT_ROOT/tsubasa-tun"
     local u
     for u in tsubasa-wg.service tsubasa-test-stream.service sing-box.service; do
@@ -449,6 +459,8 @@ reset_env() {
     OPT_DEVICE_GIVEN=0
     OPT_BIN=""
     OPT_URL=""
+    OPT_DNS_FORWARDER=""
+    DNS_FORWARDER_ENABLED=""
     LISTEN_PORT="$DEFAULT_PORT"
     SERVER_HOST=""
     OUT_DIR="$DEFAULT_OUT_DIR"
@@ -461,6 +473,10 @@ reset_env() {
     FW_UNIT_CHANGED=0
     NFT_CHANGED=0
     PEERS_CHANGED=0
+    WRITE_CHANGED=0
+    DNS_FWD_CHANGED=0
+    DNS_ADDR_UNIT_CHANGED=0
+    DNS_UNIT_CHANGED=0
     TMP_FILE=""
     TMP_DIR=""
     RESOLVED_CANDIDATE=""
@@ -484,8 +500,10 @@ reset_env() {
 }
 
 install_ok() {
-    run_main install --tsubasa-bin "$FAKE_BIN" "$@"
-    expect_ok "install succeeds${*:+ ($*)}"
+    # Most scenarios exercise the opt-in forwarder explicitly; the default-off
+    # behavior has its own tests below.
+    run_main install --tsubasa-bin "$FAKE_BIN" --dns-forwarder "$@"
+    expect_ok "install succeeds with --dns-forwarder${*:+ ($*)}"
 }
 
 test_arguments() {
@@ -493,10 +511,13 @@ test_arguments() {
     reset_env
     run_main --version
     expect_ok "--version"
-    assert_contains "$TEST_ROOT/last.out" "tsubasa-tun 313.05" "--version names the pinned tsubasa-tun"
+    assert_contains "$TEST_ROOT/last.out" "tsubasa-tun 313.43" "--version names the pinned tsubasa-tun"
     run_main --help
     expect_ok "--help"
     assert_contains "$TEST_ROOT/last.out" "tsubasa-stream://enroll/v1/" "--help documents the enrollment URI"
+    assert_contains "$TEST_ROOT/last.out" "--dns-forwarder" "--help documents the opt-in DNS forwarder flag"
+    assert_contains "$TEST_ROOT/last.out" "--no-dns-forwarder" "--help documents --no-dns-forwarder"
+    assert_contains "$TEST_ROOT/last.out" "Not installed by default" "--help says the DNS forwarder is off by default"
     run_main bogus
     expect_rc "unknown subcommand exits 2" 2
     run_main install --bogus
@@ -522,10 +543,14 @@ test_dry_run_fresh() {
     assert_contains "$TEST_ROOT/last.err" "dry-run: no files, services, rules or sysctl values will be changed" "dry-run announces it changes nothing"
     assert_contains "$TEST_ROOT/last.err" "would verify local candidate" "dry-run describes the binary plan"
     assert_contains "$TEST_ROOT/last.err" "udp/18447 accept" "dry-run describes the nft plan"
+    assert_contains "$TEST_ROOT/last.err" "would omit the tunnel DNS forwarder" "dry-run says the optional DNS forwarder will be omitted by default"
     assert_no_file "$TSUBASA_DIR" "dry-run did not create the binary directory"
     assert_no_file "$STATE_DIR" "dry-run did not create state"
     assert_no_file "$TSUBASA_UNIT" "dry-run did not write the service unit"
     assert_no_file "$FIREWALL_UNIT" "dry-run did not write the firewall unit"
+    assert_no_file "$DNS_FORWARDER" "dry-run did not write the forwarder script"
+    assert_no_file "$DNS_UNIT" "dry-run did not write the forwarder unit"
+    assert_no_file "$DNS_ADDR_UNIT" "dry-run did not write the forwarder address unit"
     assert_no_file "$SYSCTL_FILE" "dry-run did not write the sysctl file"
     assert_no_file "$OUT_DIR" "dry-run did not create the out-dir"
     assert_eq "$(cat "$FAKE/ip_forward")" "0" "dry-run did not change ip_forward"
@@ -534,12 +559,20 @@ test_dry_run_fresh() {
     assert_eq "$(count_calls 'curl ')" "0" "dry-run did not call curl"
 
     # A URL dry-run must not download anything.
-    run_main --dry-run install --tsubasa-url "https://invalid.example/tsubasa-313.05-linux-amd64.tar.gz"
+    run_main --dry-run install --tsubasa-url "https://invalid.example/tsubasa-313.43-linux-amd64.tar.gz"
     expect_ok "dry-run install (URL)"
     assert_contains "$TEST_ROOT/last.err" "would download" "dry-run describes the download plan"
     assert_eq "$(count_calls 'curl ')" "0" "URL dry-run did not download"
     assert_eq "$(count_calls 'wget ')" "0" "URL dry-run did not download via wget"
     assert_no_file "$STATE_DIR" "URL dry-run left no state"
+
+    # The opt-in flag makes the dry-run plan state that it will be installed.
+    run_main --dry-run install --tsubasa-bin "$FAKE_BIN" --dns-forwarder
+    expect_ok "dry-run install with --dns-forwarder"
+    assert_contains "$TEST_ROOT/last.err" "would install and start the tunnel DNS forwarder" "dry-run says the forwarder will be installed when requested"
+    assert_no_file "$DNS_FORWARDER" "forwarder dry-run created no forwarder script"
+    assert_no_file "$DNS_UNIT" "forwarder dry-run created no forwarder unit"
+    assert_no_file "$STATE_DIR" "forwarder dry-run left no state"
 }
 
 test_install_and_qr() {
@@ -573,7 +606,7 @@ test_install_and_qr() {
     assert_contains "$TSUBASA_LICENSE" "PolyForm Noncommercial License 1.0.0" "LICENSE text names PolyForm Noncommercial 1.0.0"
     assert_contains "$TSUBASA_NOTICE" "Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)" "NOTICE carries the upstream Required Notice"
     assert_contains "$STATE_FILE" "TSUBASA_SHA256=$FAKE_BIN_SHA" "state records pinned hash"
-    assert_contains "$STATE_FILE" "TSUBASA_VERSION=313.05" "state records pinned version"
+    assert_contains "$STATE_FILE" "TSUBASA_VERSION=313.43" "state records pinned version"
     assert_contains "$STATE_FILE" "SERVER_HOST=203.0.113.10" "server host auto-detected"
     assert_contains "$STATE_FILE" "IP_FORWARD_ORIGINAL=0" "original ip_forward recorded"
 
@@ -671,7 +704,7 @@ PY
     fi
 
     # Existing shared resources and services must be untouched.
-    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.05 (fake stand-in)" "shared /opt/tsubasa/tsubasa-tun untouched"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.43 (fake stand-in)" "shared /opt/tsubasa/tsubasa-tun untouched"
     assert_eq "$(cat "$FAKE/nft/inet_tsubasa_wg")" "foreign nft table inet tsubasa_wg" "foreign nft table untouched"
     local u
     for u in tsubasa-wg.service tsubasa-test-stream.service sing-box.service; do
@@ -688,17 +721,210 @@ PY
     expect_ok "status succeeds after install"
     assert_contains "$TEST_ROOT/last.out" "phone-01" "status lists device name"
     assert_contains "$TEST_ROOT/last.out" "udp/18447" "status shows the port"
-    assert_contains "$TEST_ROOT/last.out" "tsubasa-tun: 313.05 (amd64)" "status shows the installed architecture"
+    assert_contains "$TEST_ROOT/last.out" "tsubasa-tun: 313.43 (amd64)" "status shows the installed architecture"
     assert_not_secret "status does not print passwords" "$pw" "$TEST_ROOT/last.out" "$TEST_ROOT/last.err"
     run_main doctor
     expect_ok "doctor passes after install"
     assert_not_secret "doctor does not print passwords" "$pw" "$TEST_ROOT/last.out" "$TEST_ROOT/last.err"
 }
 
+test_dns_forwarder_default_off() {
+    printf '\n[DNS forwarder: default off]\n'
+    reset_env
+    run_main install --tsubasa-bin "$FAKE_BIN" --device phone-01
+    expect_ok "install without --dns-forwarder succeeds"
+    assert_no_file "$DNS_FORWARDER" "default install does not create the forwarder script"
+    assert_no_file "$DNS_UNIT" "default install does not create tsubasa-stream-dns.service"
+    assert_no_file "$DNS_ADDR_UNIT" "default install does not create tsubasa-stream-dns-addr.service"
+    assert_eq "$(count_calls 'tsubasa-stream-dns')" "0" "default install never calls systemctl for the forwarder"
+    assert_eq "$(count_calls 'ip addr replace 10.10.0.254/32')" "0" "default install does not add the .254 address"
+    assert_contains "$TEST_ROOT/last.err" "DNS forwarder: not installed (optional, off by default)" "install reports that the forwarder was not installed"
+    run_main doctor
+    expect_ok "doctor passes with the forwarder not installed"
+    assert_contains "$TEST_ROOT/last.out" "[ OK ] DNS forwarder not installed (not used by default)" "doctor prints the informational skip line"
+    assert_not_contains "$TEST_ROOT/last.out" "[FAIL]" "doctor reports no failure for the absent optional forwarder"
+    assert_not_contains "$TEST_ROOT/last.out" "DNS forwarder units are ours" "doctor skips the forwarder ownership check"
+    assert_not_contains "$TEST_ROOT/last.out" "DNS forwarder serves no DoT on 853" "doctor skips the forwarder DoT check"
+
+    # Explicit --no-dns-forwarder on a fresh install behaves like the default.
+    reset_env
+    run_main install --tsubasa-bin "$FAKE_BIN" --no-dns-forwarder --device phone-01
+    expect_ok "install --no-dns-forwarder succeeds"
+    assert_no_file "$DNS_FORWARDER" "explicit --no-dns-forwarder creates no forwarder script"
+    assert_no_file "$DNS_UNIT" "explicit --no-dns-forwarder creates no forwarder unit"
+    assert_no_file "$DNS_ADDR_UNIT" "explicit --no-dns-forwarder creates no forwarder address unit"
+    run_main doctor
+    expect_ok "doctor passes after install --no-dns-forwarder"
+}
+
+test_dns_forwarder_explicit() {
+    printf '\n[DNS forwarder: explicit --dns-forwarder]\n'
+    reset_env
+    install_ok --device phone-01
+    assert_file "$DNS_FORWARDER" "explicit --dns-forwarder installs the forwarder script"
+    assert_file "$DNS_UNIT" "explicit --dns-forwarder installs tsubasa-stream-dns.service"
+    assert_file "$DNS_ADDR_UNIT" "explicit --dns-forwarder installs tsubasa-stream-dns-addr.service"
+    assert_contains "$DNS_FORWARDER" "# Managed by deploy-tsubasa-stream.sh" "forwarder script carries our marker"
+    assert_contains "$DNS_FORWARDER" "Plain UDP-53 forwarder" "forwarder script is the plain UDP-53 relay"
+    assert_contains "$DNS_UNIT" "ExecStart=/usr/bin/python3 $DNS_FORWARDER" "forwarder unit runs the installed script"
+    assert_contains "$DNS_ADDR_UNIT" "ExecStart=-/sbin/ip addr replace 10.10.0.254/32 dev $TUN_IF" "address unit adds the .254 address"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-dns.service")" "active" "forwarder service is active after install"
+    assert_file "$FAKE/enabled/tsubasa-stream-dns.service" "forwarder service is enabled after install"
+    assert_file "$FAKE/dns_addr" "install added the .254 address to the TUN"
+    run_main doctor
+    expect_ok "doctor passes with the forwarder installed"
+    assert_contains "$TEST_ROOT/last.out" "DNS forwarder units are ours" "doctor runs the ownership check when installed"
+    assert_contains "$TEST_ROOT/last.out" "DNS forwarder listens on 10.10.0.254:53" "doctor runs the listen check when installed"
+    assert_contains "$TEST_ROOT/last.out" "DNS forwarder answers a plain UDP 53 query" "doctor runs the query check when installed"
+    assert_contains "$TEST_ROOT/last.out" "DNS forwarder serves no DoT on 853" "doctor runs the DoT check when installed"
+    assert_not_contains "$TEST_ROOT/last.out" "DNS forwarder not installed" "doctor does not skip the forwarder when installed"
+
+    # Tampering with the installed forwarder unit must still be detected.
+    sed -i 's/Managed by deploy-tsubasa-stream.sh/tampered/' "$DNS_UNIT"
+    run_main doctor
+    expect_fail "doctor fails when the installed forwarder unit loses our marker"
+    assert_contains "$TEST_ROOT/last.out" "DNS forwarder units are ours" "doctor names the forwarder ownership check"
+}
+
+test_dns_forwarder_upgrade_keeps() {
+    printf '\n[DNS forwarder: upgrade keeps an installed forwarder]\n'
+    reset_env
+    install_ok --device phone-01
+    local fwd_hash unit_hash addr_hash
+    fwd_hash="$(sha256sum "$DNS_FORWARDER" | awk '{print $1}')"
+    unit_hash="$(sha256sum "$DNS_UNIT" | awk '{print $1}')"
+    addr_hash="$(sha256sum "$DNS_ADDR_UNIT" | awk '{print $1}')"
+    run_main upgrade --tsubasa-bin "$FAKE_BIN"
+    expect_ok "upgrade without a DNS flag succeeds on a forwarder-enabled install"
+    assert_file "$DNS_FORWARDER" "upgrade keeps the forwarder script"
+    assert_file "$DNS_UNIT" "upgrade keeps the forwarder unit"
+    assert_file "$DNS_ADDR_UNIT" "upgrade keeps the forwarder address unit"
+    assert_eq "$(sha256sum "$DNS_FORWARDER" | awk '{print $1}')" "$fwd_hash" "forwarder script unchanged by a no-op upgrade"
+    assert_eq "$(sha256sum "$DNS_UNIT" | awk '{print $1}')" "$unit_hash" "forwarder unit unchanged by a no-op upgrade"
+    assert_eq "$(sha256sum "$DNS_ADDR_UNIT" | awk '{print $1}')" "$addr_hash" "forwarder address unit unchanged by a no-op upgrade"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-dns.service")" "active" "forwarder service stays active after upgrade"
+    assert_file "$FAKE/enabled/tsubasa-stream-dns.service" "forwarder service stays enabled after upgrade"
+    run_main doctor
+    expect_ok "doctor passes with the forwarder kept"
+    assert_contains "$TEST_ROOT/last.out" "DNS forwarder units are ours" "doctor still runs the forwarder checks"
+    run_main --dry-run upgrade --tsubasa-bin "$FAKE_BIN"
+    expect_ok "dry-run upgrade without a DNS flag succeeds"
+    assert_contains "$TEST_ROOT/last.err" "would keep the tunnel DNS forwarder" "dry-run says the installed forwarder will be kept"
+}
+
+test_dns_forwarder_upgrade_disable() {
+    printf '\n[DNS forwarder: upgrade --no-dns-forwarder removes it]\n'
+    reset_env
+    install_ok --device phone-01
+    run_main --dry-run upgrade --tsubasa-bin "$FAKE_BIN" --no-dns-forwarder
+    expect_ok "dry-run upgrade --no-dns-forwarder succeeds"
+    assert_contains "$TEST_ROOT/last.err" "would remove the tunnel DNS forwarder" "dry-run says the forwarder will be removed"
+    assert_file "$DNS_FORWARDER" "dry-run removal leaves the forwarder script"
+    assert_file "$DNS_UNIT" "dry-run removal leaves the forwarder unit"
+    assert_file "$FAKE/dns_addr" "dry-run removal leaves the .254 address"
+
+    run_main upgrade --tsubasa-bin "$FAKE_BIN" --no-dns-forwarder
+    expect_ok "upgrade --no-dns-forwarder succeeds"
+    assert_no_file "$DNS_FORWARDER" "removal deleted the forwarder script"
+    assert_no_file "$DNS_UNIT" "removal deleted tsubasa-stream-dns.service"
+    assert_no_file "$DNS_ADDR_UNIT" "removal deleted tsubasa-stream-dns-addr.service"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-dns.service" 2>/dev/null || echo inactive)" "inactive" "removal stopped the forwarder service"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-dns-addr.service" 2>/dev/null || echo inactive)" "inactive" "removal stopped the forwarder address unit"
+    assert_no_file "$FAKE/enabled/tsubasa-stream-dns.service" "removal disabled the forwarder service"
+    assert_no_file "$FAKE/enabled/tsubasa-stream-dns-addr.service" "removal disabled the forwarder address unit"
+    assert_contains "$CALLS" "ip addr del 10.10.0.254/32 dev $TUN_IF" "removal deletes the .254 address from the TUN"
+    assert_no_file "$FAKE/dns_addr" "the .254 address is gone"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream.service")" "active" "main service stays active after forwarder removal"
+    run_main doctor
+    expect_ok "doctor passes after the forwarder is removed"
+    assert_contains "$TEST_ROOT/last.out" "[ OK ] DNS forwarder not installed (not used by default)" "doctor prints the skip line after removal"
+    assert_not_contains "$TEST_ROOT/last.out" "[FAIL]" "no failure after forwarder removal"
+
+    # A later upgrade without a flag must not reinstall it (nothing is installed now).
+    run_main upgrade --tsubasa-bin "$FAKE_BIN"
+    expect_ok "subsequent upgrade without a flag succeeds"
+    assert_no_file "$DNS_FORWARDER" "subsequent upgrade does not reinstall the forwarder"
+    assert_no_file "$DNS_UNIT" "subsequent upgrade leaves the forwarder unit absent"
+    # --dns-forwarder forces it back on.
+    run_main upgrade --tsubasa-bin "$FAKE_BIN" --dns-forwarder
+    expect_ok "upgrade --dns-forwarder reinstalls the forwarder"
+    assert_file "$DNS_FORWARDER" "forced upgrade recreated the forwarder script"
+    assert_file "$DNS_UNIT" "forced upgrade recreated the forwarder unit"
+    run_main doctor
+    expect_ok "doctor passes with the forwarder reinstalled"
+}
+
+test_dns_forwarder_remove_rollback() {
+    printf '\n[DNS forwarder: rollback of removal]\n'
+    reset_env
+    install_ok --device phone-01
+    TSUBASA_TUN_SHA256_AMD64="$FAKE_BIN2_SHA"
+    : >"$FAKE/fail_systemctl_restart_tsubasa-stream.service"
+    run_main upgrade --tsubasa-bin "$FAKE_BIN2" --no-dns-forwarder
+    expect_fail "upgrade that removes the forwarder fails when the main restart fails"
+    TSUBASA_TUN_SHA256_AMD64="$FAKE_BIN_SHA"
+    assert_file "$DNS_FORWARDER" "rollback restored the forwarder script"
+    assert_file "$DNS_UNIT" "rollback restored the forwarder unit"
+    assert_file "$DNS_ADDR_UNIT" "rollback restored the forwarder address unit"
+    assert_contains "$DNS_FORWARDER" "# Managed by deploy-tsubasa-stream.sh" "restored forwarder script is still marked"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-dns.service" 2>/dev/null || echo inactive)" "active" "rollback restarted the previously active forwarder service"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-dns-addr.service" 2>/dev/null || echo inactive)" "active" "rollback restarted the previously active forwarder address unit"
+    assert_file "$FAKE/enabled/tsubasa-stream-dns.service" "rollback re-enabled the forwarder service"
+    assert_file "$FAKE/enabled/tsubasa-stream-dns-addr.service" "rollback re-enabled the forwarder address unit"
+    assert_file "$FAKE/dns_addr" "rollback restored the .254 address"
+    run_main doctor
+    expect_ok "doctor passes after the forwarder-removal rollback"
+}
+
+test_dns_forwarder_ownership() {
+    printf '\n[DNS forwarder: ownership protection]\n'
+    # A non-owned forwarder file blocks --dns-forwarder and is never overwritten.
+    reset_env
+    run_main install --tsubasa-bin "$FAKE_BIN" --device phone-01
+    expect_ok "baseline install without the forwarder succeeds"
+    printf '#!/bin/sh\n# foreign forwarder, not ours\n' >"$DNS_FORWARDER"
+    local foreign_hash
+    foreign_hash="$(sha256sum "$DNS_FORWARDER" | awk '{print $1}')"
+    run_main install --tsubasa-bin "$FAKE_BIN" --dns-forwarder
+    expect_fail "install --dns-forwarder refuses a non-owned forwarder file"
+    assert_eq "$(sha256sum "$DNS_FORWARDER" | awk '{print $1}')" "$foreign_hash" "non-owned forwarder file unchanged by the refusal"
+    assert_no_file "$DNS_UNIT" "refusal created no forwarder unit"
+    assert_no_file "$DNS_ADDR_UNIT" "refusal created no forwarder address unit"
+
+    # --no-dns-forwarder removes only our marked artifacts and leaves the foreign file.
+    run_main upgrade --tsubasa-bin "$FAKE_BIN" --no-dns-forwarder
+    expect_ok "upgrade --no-dns-forwarder succeeds with a non-owned forwarder file"
+    assert_eq "$(sha256sum "$DNS_FORWARDER" | awk '{print $1}')" "$foreign_hash" "non-owned forwarder file is byte-identical after removal"
+    assert_contains "$TEST_ROOT/last.err" "left $DNS_FORWARDER untouched (no marker from this script)" "script warns that the non-owned forwarder file was left"
+    assert_no_file "$DNS_UNIT" "owned forwarder unit is absent"
+
+    # A foreign unit file is likewise never deleted or overwritten.
+    reset_env
+    install_ok --device phone-01
+    printf '[Unit]\nDescription=foreign dns unit\n' >"$DNS_UNIT"
+    local foreign_unit_hash
+    foreign_unit_hash="$(sha256sum "$DNS_UNIT" | awk '{print $1}')"
+    run_main upgrade --tsubasa-bin "$FAKE_BIN" --no-dns-forwarder
+    expect_ok "upgrade --no-dns-forwarder succeeds with a non-owned unit file"
+    assert_eq "$(sha256sum "$DNS_UNIT" | awk '{print $1}')" "$foreign_unit_hash" "non-owned forwarder unit is not deleted"
+    assert_no_file "$DNS_ADDR_UNIT" "owned forwarder address unit still removed"
+    assert_no_file "$DNS_FORWARDER" "owned forwarder script still removed"
+
+    # Uninstall also removes only our marked files.
+    reset_env
+    install_ok --device phone-01
+    printf 'foreign forwarder file\n' >"$DNS_FORWARDER"
+    run_main uninstall
+    expect_ok "uninstall succeeds with a non-owned forwarder file"
+    assert_eq "$(cat "$DNS_FORWARDER")" "foreign forwarder file" "uninstall leaves the non-owned forwarder file"
+    assert_no_file "$DNS_UNIT" "uninstall still removes the owned forwarder unit"
+    assert_no_file "$DNS_ADDR_UNIT" "uninstall still removes the owned forwarder address unit"
+}
+
 test_archive_licenses() {
     printf '\n[archive LICENSE/NOTICE extraction]\n'
     reset_env
-    local staging="$TEST_ROOT/archive-stage/tsubasa-313.05-linux-amd64"
+    local staging="$TEST_ROOT/archive-stage/tsubasa-313.43-linux-amd64"
     local archive="$TEST_ROOT/fake/release-with-license.tar.gz"
     rm -rf -- "$TEST_ROOT/archive-stage" "$archive"
     mkdir -p "$staging"
@@ -706,8 +932,8 @@ test_archive_licenses() {
     chmod 755 "$staging/tsubasa-tun"
     printf '# PolyForm Noncommercial License 1.0.0\nUPSTREAM ARCHIVE LICENSE MARKER\n' >"$staging/LICENSE"
     printf 'Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)\nUPSTREAM ARCHIVE NOTICE MARKER\n' >"$staging/NOTICE"
-    tar -czf "$archive" -C "$TEST_ROOT/archive-stage" tsubasa-313.05-linux-amd64
-    run_main install --tsubasa-url "file://$archive" --device phone-01
+    tar -czf "$archive" -C "$TEST_ROOT/archive-stage" tsubasa-313.43-linux-amd64
+    run_main install --tsubasa-url "file://$archive" --device phone-01 --dns-forwarder
     expect_ok "install from a release archive succeeds (offline file:// via curl stub)"
     assert_contains "$TSUBASA_LICENSE" "UPSTREAM ARCHIVE LICENSE MARKER" "LICENSE is taken from the archive"
     assert_contains "$TSUBASA_NOTICE" "UPSTREAM ARCHIVE NOTICE MARKER" "NOTICE is taken from the archive"
@@ -811,7 +1037,7 @@ test_upgrade() {
     assert_eq "$(count_calls 'systemctl restart')" "0" "no-op upgrade does not restart the service"
     assert_eq "$(device_field phone-01 PASSWORD)" "$pw" "no-op upgrade preserves password"
 
-    # A different pinned build (same 313.05 version string) replaces the binary.
+    # A different pinned build (same 313.43 version string) replaces the binary.
     TSUBASA_TUN_SHA256_AMD64="$FAKE_BIN2_SHA"
     run_main upgrade --tsubasa-bin "$FAKE_BIN2"
     expect_ok "upgrade replaces the binary with the newly pinned build"
@@ -841,7 +1067,7 @@ test_upgrade() {
 }
 
 test_cross_version_upgrade() {
-    printf '\n[cross-version upgrade (312.25 state -> 313.05 pin)]\n'
+    printf '\n[cross-version upgrade (312.25 state -> 313.43 pin)]\n'
     reset_env
     install_ok --device phone-01
     local pw to1
@@ -850,7 +1076,7 @@ test_cross_version_upgrade() {
 
     # Simulate an existing 312.25 deployment: state and installed binary still on
     # the old build, unit without -firewall=false.
-    sed -i 's/^TSUBASA_VERSION=313\.05$/TSUBASA_VERSION=312.25/' "$STATE_FILE"
+    sed -i 's/^TSUBASA_VERSION=313\.33$/TSUBASA_VERSION=312.25/' "$STATE_FILE"
     printf 'old 312.25 binary bytes\n' >"$TSUBASA_BIN"
     chmod 755 "$TSUBASA_BIN"
     sed -i 's/ -firewall=false$//' "$TSUBASA_UNIT"
@@ -864,8 +1090,8 @@ test_cross_version_upgrade() {
 
     run_main upgrade --tsubasa-bin "$FAKE_BIN"
     expect_ok "cross-version upgrade from 312.25 state succeeds"
-    assert_eq "$(sha256sum "$TSUBASA_BIN" | awk '{print $1}')" "$FAKE_BIN_SHA" "upgrade replaced the 312.25 binary with 313.05"
-    assert_contains "$STATE_FILE" "TSUBASA_VERSION=313.05" "upgrade updated state TSUBASA_VERSION to 313.05"
+    assert_eq "$(sha256sum "$TSUBASA_BIN" | awk '{print $1}')" "$FAKE_BIN_SHA" "upgrade replaced the 312.25 binary with 313.43"
+    assert_contains "$STATE_FILE" "TSUBASA_VERSION=313.43" "upgrade updated state TSUBASA_VERSION to 313.43"
     assert_contains "$STATE_FILE" "TSUBASA_SHA256=$FAKE_BIN_SHA" "state records pinned SHA-256"
     assert_contains "$TSUBASA_UNIT" "-firewall=false" "upgrade wrote the hardened ExecStart with -firewall=false"
     assert_eq "$(device_field phone-01 PASSWORD)" "$pw" "cross-version upgrade preserves device password"
@@ -878,7 +1104,7 @@ test_rollback_fresh() {
     printf '\n[rollback: fresh install]\n'
     reset_env
     : >"$FAKE/fail_systemctl_start_tsubasa-stream.service"
-    run_main install --tsubasa-bin "$FAKE_BIN"
+    run_main install --tsubasa-bin "$FAKE_BIN" --dns-forwarder
     expect_fail "fresh install fails when the service cannot start"
     assert_no_file "$STATE_DIR" "rollback removed state dir"
     assert_no_file "$TSUBASA_LICENSE" "rollback removed LICENSE"
@@ -887,6 +1113,9 @@ test_rollback_fresh() {
     assert_no_file "$OPT_ROOT/tsubasa-stream" "rollback removed managed binary path"
     assert_no_file "$TSUBASA_UNIT" "rollback removed service unit"
     assert_no_file "$FIREWALL_UNIT" "rollback removed firewall unit"
+    assert_no_file "$DNS_UNIT" "rollback removed forwarder unit"
+    assert_no_file "$DNS_ADDR_UNIT" "rollback removed forwarder address unit"
+    assert_no_file "$DNS_FORWARDER" "rollback removed forwarder script"
     assert_no_file "$SYSCTL_FILE" "rollback removed sysctl file"
     assert_no_file "$OUT_DIR" "rollback removed out-dir"
     assert_eq "$(cat "$FAKE/ip_forward")" "0" "rollback restored ip_forward=0"
@@ -896,14 +1125,14 @@ test_rollback_fresh() {
     assert_no_file "$FAKE/enabled/tsubasa-stream-firewall.service" "rollback disabled firewall unit"
     assert_no_file "$FAKE/enabled/tsubasa-stream.service" "rollback disabled service unit"
     assert_file "$FAKE/nft/inet_tsubasa_wg" "foreign nft table still present"
-    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.05 (fake stand-in)" "shared binary untouched"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.43 (fake stand-in)" "shared binary untouched"
     assert_no_file "$OPT_ROOT/tsubasa-stream" "foreign /opt/tsubasa preserved without our subdir"
     assert_eq "$(cat "$FAKE/units/sing-box.service")" "active" "foreign sing-box untouched"
 
     # Rollback after the service started, when QR generation fails.
     reset_env
     FAIL_QR=1
-    run_main install --tsubasa-bin "$FAKE_BIN"
+    run_main install --tsubasa-bin "$FAKE_BIN" --dns-forwarder
     FAIL_QR=0
     expect_fail "fresh install fails when QR generation fails"
     assert_no_file "$STATE_DIR" "QR-failure rollback removed state dir"
@@ -914,6 +1143,12 @@ test_rollback_fresh() {
     assert_eq "$(cat "$FAKE/ip_forward")" "0" "QR-failure rollback restored ip_forward"
     assert_eq "$(cat "$FAKE/units/tsubasa-stream.service" 2>/dev/null || echo inactive)" "inactive" "QR-failure rollback stopped the service"
     assert_eq "$(cat "$FAKE/units/tsubasa-stream-firewall.service" 2>/dev/null || echo inactive)" "inactive" "QR-failure rollback stopped firewall unit"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-dns.service" 2>/dev/null || echo inactive)" "inactive" "QR-failure rollback stopped the forwarder service"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-dns-addr.service" 2>/dev/null || echo inactive)" "inactive" "QR-failure rollback stopped the forwarder address unit"
+    assert_no_file "$FAKE/enabled/tsubasa-stream-dns.service" "QR-failure rollback disabled the forwarder service"
+    assert_no_file "$DNS_FORWARDER" "QR-failure rollback removed the forwarder script"
+    assert_no_file "$DNS_UNIT" "QR-failure rollback removed the forwarder unit"
+    assert_no_file "$DNS_ADDR_UNIT" "QR-failure rollback removed the forwarder address unit"
     assert_file "$FAKE/nft/inet_tsubasa_wg" "foreign nft table still present after QR rollback"
     assert_contains "$TEST_ROOT/last.err" "rollback finished" "QR-failure rollback reported completion"
 }
@@ -1003,14 +1238,14 @@ test_conflicts() {
     run_main install --tsubasa-bin "$FAKE_BIN2"
     expect_fail "candidate with a non-pinned SHA-256 is refused"
     assert_no_file "$STATE_DIR" "hash mismatch left no state"
-    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.05 (fake stand-in)" "hash mismatch left shared binary untouched"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.43 (fake stand-in)" "hash mismatch left shared binary untouched"
 }
 
 test_overrides() {
     printf '\n[port / host / out-dir overrides]\n'
     reset_env
     local alt_out="$TEST_ROOT/root/alt-configs"
-    run_main install --tsubasa-bin "$FAKE_BIN" --port 18448 --server-host vpn.example.net --out-dir "$alt_out" --device laptop
+    run_main install --tsubasa-bin "$FAKE_BIN" --port 18448 --server-host vpn.example.net --out-dir "$alt_out" --device laptop --dns-forwarder
     expect_ok "install with overrides succeeds"
     assert_contains "$TSUBASA_UNIT" "-listen 0.0.0.0:18448 " "unit uses overridden port"
     assert_contains "$NFT_FILE" "udp dport 18448 accept" "nft uses overridden port"
@@ -1045,6 +1280,10 @@ test_uninstall() {
     assert_contains "$TEST_ROOT/last.err" "dry-run: no changes will be made" "uninstall dry-run announces no changes"
     assert_file "$STATE_FILE" "uninstall dry-run kept state"
     assert_file "$TSUBASA_UNIT" "uninstall dry-run kept service unit"
+    assert_file "$DNS_FORWARDER" "uninstall dry-run kept the forwarder script"
+    assert_file "$DNS_UNIT" "uninstall dry-run kept the forwarder unit"
+    assert_file "$DNS_ADDR_UNIT" "uninstall dry-run kept the forwarder address unit"
+    assert_file "$FAKE/dns_addr" "uninstall dry-run kept the .254 address"
     assert_eq "$(cat "$FAKE/ip_forward")" "1" "uninstall dry-run kept ip_forward"
 
     run_main uninstall
@@ -1056,6 +1295,15 @@ test_uninstall() {
     assert_no_file "$TSUBASA_DIR" "binary dir removed"
     assert_no_file "$TSUBASA_LICENSE" "LICENSE removed with the managed binary dir"
     assert_no_file "$TSUBASA_NOTICE" "NOTICE removed with the managed binary dir"
+    assert_no_file "$DNS_FORWARDER" "forwarder script removed by uninstall"
+    assert_no_file "$DNS_UNIT" "forwarder unit removed by uninstall"
+    assert_no_file "$DNS_ADDR_UNIT" "forwarder address unit removed by uninstall"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-dns.service" 2>/dev/null || echo inactive)" "inactive" "forwarder service stopped by uninstall"
+    assert_eq "$(cat "$FAKE/units/tsubasa-stream-dns-addr.service" 2>/dev/null || echo inactive)" "inactive" "forwarder address unit stopped by uninstall"
+    assert_no_file "$FAKE/enabled/tsubasa-stream-dns.service" "forwarder service disabled by uninstall"
+    assert_no_file "$FAKE/enabled/tsubasa-stream-dns-addr.service" "forwarder address unit disabled by uninstall"
+    assert_contains "$CALLS" "ip addr del 10.10.0.254/32 dev $TUN_IF" "uninstall deletes the .254 address from the TUN"
+    assert_no_file "$FAKE/dns_addr" "uninstall removed the .254 address"
     assert_no_file "$FAKE/nft/inet_tsubasa_stream" "our nft table removed"
     assert_eq "$(cat "$FAKE/units/tsubasa-stream.service" 2>/dev/null || echo inactive)" "inactive" "service stopped"
     assert_eq "$(cat "$FAKE/units/tsubasa-stream-firewall.service" 2>/dev/null || echo inactive)" "inactive" "firewall unit stopped"
@@ -1066,7 +1314,7 @@ test_uninstall() {
     assert_file "$OUT_DIR/phone-01.png" "client PNG is intentionally left for manual destruction"
     assert_eq "$(sha256sum "$OUT_DIR/phone-01.toml" | awk '{print $1}')" "$toml_hash" "left client TOML unchanged"
     assert_eq "$(sha256sum "$OUT_DIR/phone-01.png" | awk '{print $1}')" "$png_hash" "left client PNG unchanged"
-    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.05 (fake stand-in)" "shared /opt/tsubasa/tsubasa-tun untouched by uninstall"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.43 (fake stand-in)" "shared /opt/tsubasa/tsubasa-tun untouched by uninstall"
     assert_eq "$(cat "$FAKE/nft/inet_tsubasa_wg")" "foreign nft table inet tsubasa_wg" "foreign nft table untouched by uninstall"
     local u
     for u in tsubasa-wg.service tsubasa-test-stream.service sing-box.service; do
@@ -1082,7 +1330,7 @@ test_uninstall() {
     run_main uninstall
     expect_ok "second uninstall is idempotent"
     assert_contains "$TEST_ROOT/last.err" "nothing to remove" "second uninstall finds nothing to remove"
-    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.05 (fake stand-in)" "second uninstall still leaves shared binary"
+    assert_eq "$(cat "$OPT_ROOT/tsubasa-tun")" "existing shared tsubasa-tun 313.43 (fake stand-in)" "second uninstall still leaves shared binary"
     assert_file "$OUT_DIR/phone-01.toml" "second uninstall leaves client configs"
     assert_eq "$(cat "$FAKE/ip_forward")" "0" "second uninstall leaves ip_forward 0"
 }
@@ -1131,6 +1379,12 @@ main_tests() {
     test_arguments
     test_dry_run_fresh
     test_install_and_qr
+    test_dns_forwarder_default_off
+    test_dns_forwarder_explicit
+    test_dns_forwarder_upgrade_keeps
+    test_dns_forwarder_upgrade_disable
+    test_dns_forwarder_remove_rollback
+    test_dns_forwarder_ownership
     test_archive_licenses
     test_idempotent
     test_new_device

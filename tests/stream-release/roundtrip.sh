@@ -25,6 +25,8 @@ REPO="$(cd "$HERE/../.." && pwd)"
 DEPLOY="$REPO/server/deploy-tsubasa-stream.sh"
 DECODER="$REPO/stream-android/app/src/main/java/dev/reihard/tsubasa/stream/enroll/EnrollPayload.kt"
 EDITOR="$REPO/stream-android/app/src/main/java/dev/reihard/tsubasa/stream/ProfileEditor.kt"
+ROUTE_POLICY="$REPO/stream-android/app/src/main/java/dev/reihard/tsubasa/stream/RoutePolicy.kt"
+DIRECT_LIST="$REPO/stream-android/app/src/main/java/dev/reihard/tsubasa/stream/DirectList.kt"
 HARNESS="$HERE/DecodeHarness.kt"
 
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
@@ -159,7 +161,7 @@ mkdir -p "$CLASSES"
 COMPILER_CP="$COMPILER:$STDLIB:$SCRIPT_RT:$REFLECT:$DAEMON:$TROVE:$ANNOT:$COROUTINES"
 if ! java -cp "$COMPILER_CP" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
     -nowarn -no-stdlib -jvm-target 17 -classpath "$STDLIB:$REFLECT" -d "$CLASSES" \
-    "$DECODER" "$WORK/CheckProfile.kt" "$HARNESS" >"$WORK/kotlinc.log" 2>&1; then
+    "$DECODER" "$ROUTE_POLICY" "$DIRECT_LIST" "$WORK/CheckProfile.kt" "$HARNESS" >"$WORK/kotlinc.log" 2>&1; then
     echo "Kotlin compilation of the decoder harness failed:" >&2
     cat "$WORK/kotlinc.log" >&2
     exit 1

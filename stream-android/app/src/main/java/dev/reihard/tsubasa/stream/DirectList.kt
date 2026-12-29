@@ -56,15 +56,15 @@ internal object DirectList {
     /**
      * The resolver addresses the Android system is to be given. Only a config
      * that carries the list rule gets a substitute; GLOBAL (no list, desk off)
-     * keeps the core's `dns` as written. TUNNEL points the system at [TUNNEL_DNS];
-     * CUSTOM must be an IPv4 literal or the fixed error is thrown — never a
-     * hostname, since the system would have to resolve it before any DNS is in
-     * place.
+     * keeps the core's `dns` as written. PUBLIC points the system at
+     * [PUBLIC_DNS]; CUSTOM must be an IPv4 literal or the fixed error is thrown
+     * — never a hostname, since the system would have to resolve it before any
+     * DNS is in place.
      */
     fun systemDns(config: String, prefs: RoutePrefs, configured: List<String>): List<String> {
         if (!config.contains(ruleLine()) || prefs.mode == RouteMode.GLOBAL) return configured
         return when (prefs.resolver) {
-            ResolverMode.TUNNEL -> listOf(TUNNEL_DNS)
+            ResolverMode.PUBLIC -> PUBLIC_DNS
             ResolverMode.CUSTOM -> {
                 val address = prefs.resolverAddress.trim()
                 require(isIpv4Literal(address)) { MESSAGE_RESOLVER_INVALID }
@@ -74,16 +74,14 @@ internal object DirectList {
     }
 
     /**
-     * The system resolver address for [ResolverMode.TUNNEL]: the forwarder on the
-     * exit server, bound to the tunnel network and reached only through the tunnel.
-     * Deliberately NOT the tunnel gateway `10.10.0.1`: Yamabiko 313.05's mesh node
-     * registers that address as its own DNS (`beside(own)`) and the names desk answers
-     * every question sent there as direct, before any rule or probe — on the real
-     * device that turned google.com into a poisoned direct answer. `.254` is the
-     * last host of the /24, clear of the gateway, the client's own `.2` and the
-     * next mesh node.
+     * The system resolver addresses for [ResolverMode.PUBLIC]: UltraDNS (Vercara)
+     * public resolvers, which serve plain UDP 53 and present no DoT certificate
+     * on TCP 853 — so Android's Private DNS "automatic" mode does not upgrade
+     * them and the names desk reads every question. Core 313.33 forwards their
+     * plain UDP 53 packets through the tunnel, and the desk resolves listed
+     * China names with `names.domestic` outside the tunnel.
      */
-    const val TUNNEL_DNS = "10.10.0.254"
+    val PUBLIC_DNS: List<String> = listOf("156.154.70.1", "156.154.71.1")
 
     /** Strict dotted-quad: four 0..255 decimal octets, nothing else. */
     fun isIpv4Literal(value: String): Boolean {

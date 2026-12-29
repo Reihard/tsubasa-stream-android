@@ -89,7 +89,7 @@ object VpnSession {
         private set
 
     @Synchronized
-    internal fun reserve(config: String, resolver: ResolverMode = ResolverMode.TUNNEL, resolverAddress: String = ""): VpnRequest? {
+    internal fun reserve(config: String, resolver: ResolverMode = ResolverMode.PUBLIC, resolverAddress: String = ""): VpnRequest? {
         if (current != null) return null
         val request = VpnRequest(config, resolver, resolverAddress)
         current = request
@@ -97,7 +97,7 @@ object VpnSession {
         return request
     }
 
-    fun connect(context: Context, config: String, resolver: ResolverMode = ResolverMode.TUNNEL, resolverAddress: String = "") {
+    fun connect(context: Context, config: String, resolver: ResolverMode = ResolverMode.PUBLIC, resolverAddress: String = "") {
         val request = reserve(config, resolver, resolverAddress) ?: return
         try {
             checkNotNull(context.startForegroundService(
@@ -318,7 +318,9 @@ class YamabikoVpnService : VpnService() {
             sb.append("=== ").append(java.util.Date()).append(" core logs ===\n").append(Mobile.logs()).append('\n')
             for (target in listOf("/names", "/status")) {
                 val r = try {
-                    Mobile.tunnelControl("GET", target, "")
+                    val answer = Mobile.tunnelControl("GET", target, "")
+                    "status=${answer.status}\n" +
+                        String(answer.body ?: ByteArray(0), Charsets.UTF_8)
                 } catch (e: Exception) {
                     "ERR ${e.javaClass.simpleName}"
                 }

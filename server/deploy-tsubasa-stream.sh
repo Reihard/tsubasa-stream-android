@@ -8,22 +8,22 @@
 # /opt/tsubasa/tsubasa-tun, or any nftables table other than its own.
 #
 # Version lock (docs/design/stream-mvp-plan.md):
-#   tsubasa-tun 313.05 (wire protocol 2; generation of 310, works with any 310
+#   tsubasa-tun 313.43 (wire protocol 2; generation of 310, works with any 310
 #   at the other end).  Only the pinned builds below are
 #   accepted; --tsubasa-bin / --tsubasa-url are alternate *sources* for the
 #   same pinned bytes, not a way to install another version.
 #
-#   Official release: https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.05
-#   Checksums:        .../download/v313.05/SHA256SUMS-313.05
-#   Archives as rebuilt at 2026-12-27 08:04 UTC (include commit 14fe23b socket fix):
-#   linux-amd64 archive sha256 1f933f51f209799c05dcd6e185f9537d0cee3c7579fdb1b1594e8083e575e0b9
-#     member tsubasa-tun      40264510f81234fac3ce98184633219e4b2f2d7b35d629fb9d89f6a1d7ef4736
-#   linux-arm64 archive sha256 383af906033123ada0805462d4193f91bc6bd2151b053a78883da6e5521f99cd
-#     member tsubasa-tun      ffbcab704f06ff8b6c43f3abe303167340ee3f4f65b24af9a2b192ccf6c1f310
-#   Both archive hashes match the official SHA256SUMS-313.05 (its own sha256
-#   9a37d2dc3d60ea5ed690994c7f883884b4b528b7a9fc738a471b2ecac1921fe1); both
-#   member hashes were computed from the downloaded archives on 2026-12-27. The
-#   amd64 member reports "tsubasa-tun 313.05 (wire protocol 2; go1.27.5 linux/amd64; fec gfni)".
+#   Official release: https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.43
+#   Checksums:        .../download/v313.43/SHA256SUMS-313.43
+#   Archives as published in the official v313.43 release (2026-12-28):
+#   linux-amd64 archive sha256 7602b5024d66b56d0b546d570c5fe7ea928478d445b0319ab530f4db08e890ae
+#     member tsubasa-tun      18b40c89d8d9f7c409e771290a0ba9bc9ad5b3cd671a638f21e1580ac78be4e4
+#   linux-arm64 archive sha256 b46975a6e4e631561d805ec0cbf4b2b7e7526247db7478835fb0f6bb0d698d6e
+#     member tsubasa-tun      e6bc249cbfcff4296b0d8ff1aec51e70c5a8aed648fd75a47c098eeaad0f61e1
+#   Both archive hashes match the official SHA256SUMS-313.43 (its own sha256
+#   cf76ce492cb23249552ca9e7a695f4420dc31db47a5d14a5554f7383b925a521); both
+#   member hashes were computed from the downloaded archives on 2026-12-28. The
+#   amd64 member reports "tsubasa-tun 313.43 (wire protocol 2; go1.27.5 linux/amd64; fec gfni)".
 #
 # Design notes:
 #   * The service is started WITHOUT tsubasa-tun's own -gateway flag. Upstream
@@ -33,7 +33,7 @@
 #     service cannot race or undo the host rules, and uninstall removes exactly
 #     those rules. Packet forwarding itself is the kernel's job and does not
 #     depend on -gateway.
-#     Likewise 313.05's -firewall (default true) is disabled explicitly. With it
+#     Likewise upstream's -firewall (default true in 313.x) is disabled explicitly. With it
 #     on, upstream creates an extra nft table tsubasa_<PORT>, inserts accept rules
 #     into host refusal chains (iptables/nft/firewalld), and redirects "free" host
 #     UDP ports to this server. On a multi-service host we keep firewall,
@@ -78,13 +78,13 @@ MARKER="# Managed by deploy-tsubasa-stream.sh"
 STATE_MARKER="MANAGED_BY=deploy-tsubasa-stream.sh"
 STATE_VERSION="1"
 
-TSUBASA_TUN_VERSION="313.05"
-TSUBASA_TUN_SHA256_AMD64="40264510f81234fac3ce98184633219e4b2f2d7b35d629fb9d89f6a1d7ef4736"
-TSUBASA_TUN_SHA256_ARM64="ffbcab704f06ff8b6c43f3abe303167340ee3f4f65b24af9a2b192ccf6c1f310"
-TSUBASA_ARCHIVE_SHA256_AMD64="1f933f51f209799c05dcd6e185f9537d0cee3c7579fdb1b1594e8083e575e0b9"
-TSUBASA_ARCHIVE_SHA256_ARM64="383af906033123ada0805462d4193f91bc6bd2151b053a78883da6e5521f99cd"
-TSUBASA_DEFAULT_URL_AMD64="https://github.com/AFK-in-RL/tsubasa/releases/download/v313.05/tsubasa-313.05-linux-amd64.tar.gz"
-TSUBASA_DEFAULT_URL_ARM64="https://github.com/AFK-in-RL/tsubasa/releases/download/v313.05/tsubasa-313.05-linux-arm64.tar.gz"
+TSUBASA_TUN_VERSION="313.43"
+TSUBASA_TUN_SHA256_AMD64="18b40c89d8d9f7c409e771290a0ba9bc9ad5b3cd671a638f21e1580ac78be4e4"
+TSUBASA_TUN_SHA256_ARM64="e6bc249cbfcff4296b0d8ff1aec51e70c5a8aed648fd75a47c098eeaad0f61e1"
+TSUBASA_ARCHIVE_SHA256_AMD64="7602b5024d66b56d0b546d570c5fe7ea928478d445b0319ab530f4db08e890ae"
+TSUBASA_ARCHIVE_SHA256_ARM64="b46975a6e4e631561d805ec0cbf4b2b7e7526247db7478835fb0f6bb0d698d6e"
+TSUBASA_DEFAULT_URL_AMD64="https://github.com/AFK-in-RL/tsubasa/releases/download/v313.43/tsubasa-313.43-linux-amd64.tar.gz"
+TSUBASA_DEFAULT_URL_ARM64="https://github.com/AFK-in-RL/tsubasa/releases/download/v313.43/tsubasa-313.43-linux-arm64.tar.gz"
 
 # ---- paths and constants (tests override these after sourcing) --------------
 OPT_ROOT="/opt/tsubasa"
@@ -143,6 +143,11 @@ OPT_DEVICE=""
 OPT_DEVICE_GIVEN=0
 OPT_BIN=""
 OPT_URL=""
+OPT_DNS_FORWARDER=""   # "" = default, "yes" = force on, "no" = force off
+
+# Effective per-run DNS forwarder mode ("yes"/"no"), resolved from
+# OPT_DNS_FORWARDER, the subcommand and what is already installed.
+DNS_FORWARDER_ENABLED=""
 
 # Persisted flags / original values.
 BIN_OWNED=0
@@ -154,12 +159,12 @@ IP_FORWARD_ORIGINAL=""
 TSUBASA_BIN_CHANGED=0
 UNIT_CHANGED=0
 FW_UNIT_CHANGED=0
-DNS_FWD_CHANGED=0
-DNS_UNIT_CHANGED=0
-DNS_ADDR_UNIT_CHANGED=0
 NFT_CHANGED=0
 PEERS_CHANGED=0
 WRITE_CHANGED=0
+DNS_FWD_CHANGED=0
+DNS_ADDR_UNIT_CHANGED=0
+DNS_UNIT_CHANGED=0
 TMP_FILE=""
 TMP_DIR=""
 RESOLVED_CANDIDATE=""
@@ -228,15 +233,26 @@ install options:
   --device NAME        Name of the first device (default phone-01). Re-running
                        install keeps existing devices; naming a new device adds it.
   --tsubasa-bin PATH   Install tsubasa-tun from an existing local file. Its
-                        SHA-256 must equal the pinned 313.05 hash for this CPU.
+                        SHA-256 must equal the pinned 313.43 hash for this CPU.
   --tsubasa-url URL    Download from a mirror. A .tar.gz is expected to contain
                        tsubasa-tun; the member must match the pinned hash.
+  --dns-forwarder      Also install the optional plain UDP-53 tunnel DNS
+                       forwarder on <tunnel>.254 (10.10.0.254 by default) with
+                       tsubasa-stream-dns-addr.service and
+                       tsubasa-stream-dns.service. Not installed by default.
+  --no-dns-forwarder   Do not install the forwarder (the install default). On an
+                       existing deployment this removes a forwarder previously
+                       installed by this script.
   --dry-run            Validate and print the plan; write/download nothing.
 
 upgrade options:
-  --tsubasa-bin PATH / --tsubasa-url URL / --dry-run
-  Re-applies the pinned 313.05 binary and managed files; keeps server host,
+  --tsubasa-bin PATH / --tsubasa-url URL / --dns-forwarder /
+  --no-dns-forwarder / --dry-run
+  Re-applies the pinned 313.43 binary and managed files; keeps server host,
   port, devices, passwords and out-dir. No other version is accepted.
+  Without a DNS option, upgrade keeps an already-installed forwarder and does
+  not install one on a deployment that never had it. --dns-forwarder forces it
+  on; --no-dns-forwarder removes it (only files carrying this script's marker).
 
 new-device [name]:
   Adds one device with its own random password and next free tunnel address
@@ -674,6 +690,14 @@ tx_rollback() {
                     systemctl start "$a" >/dev/null 2>&1 || { warn "rollback: could not restart previously active $a"; failed=1; }
                 fi
                 ;;
+            stopped)
+                # Recorded by remove_dns_forwarder for a unit that was active
+                # before this run disabled/stopped it.
+                systemctl start "$a" >/dev/null 2>&1 || { warn "rollback: could not restart previously active $a"; failed=1; }
+                ;;
+            disabled)
+                systemctl enable "$a" >/dev/null 2>&1 || { warn "rollback: could not re-enable previously enabled $a"; failed=1; }
+                ;;
         esac
     done
 
@@ -683,6 +707,15 @@ tx_rollback() {
         IFS=$'\t' read -r kind a b c d e f <<<"$line"
         if [[ "$kind" == "forward" ]]; then
             sysctl -q -w "net.ipv4.ip_forward=$a" >/dev/null 2>&1 || warn "rollback: could not restore net.ipv4.ip_forward=$a"
+        fi
+    done
+
+    # 4b. Restore the optional forwarder's .254 address if removal deleted it.
+    for ((i = ${#lines[@]} - 1; i >= 0; i--)); do
+        line="${lines[i]}"
+        IFS=$'\t' read -r kind a b c d e f <<<"$line"
+        if [[ "$kind" == "dnsaddr" ]]; then
+            ip addr replace "$a" dev "$b" >/dev/null 2>&1 || warn "rollback: could not restore $a on $b"
         fi
     done
 
@@ -719,6 +752,9 @@ atomic_write() {
         TMP_FILE=""
         chmod "$mode" "$target" 2>/dev/null || true
         WRITE_CHANGED=0
+DNS_FWD_CHANGED=0
+DNS_ADDR_UNIT_CHANGED=0
+DNS_UNIT_CHANGED=0
         return 0
     fi
     mv -f -- "$TMP_FILE" "$target" || die "failed to replace $target"
@@ -920,6 +956,48 @@ EOF
     FW_UNIT_CHANGED="$WRITE_CHANGED"
 }
 
+dns_forwarder_addr() {
+    local base="${SERVER_TUN_ADDR%/*}" prefix="${SERVER_TUN_ADDR#*/}"
+    [[ "$prefix" == "24" ]] || die "unsupported tunnel prefix /$prefix for the DNS forwarder (expected /24)"
+    echo "${base%.*}.254"
+}
+
+# A file is ours only when it is a regular file carrying our marker. Symlinks
+# are never treated as ours, so removal cannot follow them.
+dns_file_is_ours() {
+    [[ -f "$1" && ! -L "$1" ]] && file_has_marker "$1"
+}
+
+# True when this deployment has the optional forwarder. The Python file only
+# counts when it is our marked file (a foreign file at that path is left
+# alone); the unit names are specific to this script, so their presence alone
+# means the forwarder is installed and must pass the doctor checks even if
+# broken.
+dns_forwarder_installed() {
+    dns_file_is_ours "$DNS_FORWARDER" && return 0
+    [[ -e "$DNS_UNIT" || -L "$DNS_UNIT" || -e "$DNS_ADDR_UNIT" || -L "$DNS_ADDR_UNIT" ]]
+}
+
+# Resolve the effective forwarder mode for this run.
+#   install: yes only with --dns-forwarder; otherwise no.
+#   upgrade: --dns-forwarder/--no-dns-forwarder force it; without either flag an
+#            already-installed forwarder is kept and a new one is not installed.
+resolve_dns_forwarder_mode() {
+    local mode="$1"
+    case "$OPT_DNS_FORWARDER" in
+        yes) DNS_FORWARDER_ENABLED="yes" ;;
+        no) DNS_FORWARDER_ENABLED="no" ;;
+        "")
+            if [[ "$mode" == "upgrade" ]] && dns_forwarder_installed; then
+                DNS_FORWARDER_ENABLED="yes"
+            else
+                DNS_FORWARDER_ENABLED="no"
+            fi
+            ;;
+        *) die "invalid DNS forwarder option value: $OPT_DNS_FORWARDER" ;;
+    esac
+}
+
 write_tsubasa_unit() {
     atomic_write "$TSUBASA_UNIT" 0644 <<EOF
 # Managed by deploy-tsubasa-stream.sh - do not edit by hand.
@@ -932,7 +1010,7 @@ Wants=network-online.target tsubasa-stream-firewall.service
 [Service]
 Type=exec
 # No -gateway and -firewall=false: this script solely owns ip_forward and nftables
-# rules in table inet tsubasa_stream. Leaving 313.05's -firewall=true default on
+# rules in table inet tsubasa_stream. Leaving upstream's -firewall=true default on
 # would add a second nft table tsubasa_<PORT>, edit host refusal chains and divert
 # otherwise-unbound UDP ports on a host that runs other tunnels.
 # No -password: each device's secret is read by tsubasa-tun from the root-only
@@ -971,29 +1049,34 @@ EOF
 
 # The Android app hands the system this resolver so its plain UDP 53 questions
 # reach the names desk (Android Private DNS would turn 1.1.1.1 into DoT). It is
-# the last host of the tunnel network, never the gateway: Yamabiko 313.05's
+# the last host of the tunnel network, never the gateway: Yamabiko 313.43's
 # mesh node owns the address beside the client's (10.10.0.1) as its DNS and
 # answers every question sent there as direct, before any list rule.
-dns_forwarder_addr() {
-    local base="${SERVER_TUN_ADDR%/*}" prefix="${SERVER_TUN_ADDR#*/}"
-    [[ "$prefix" == "24" ]] || die "unsupported tunnel prefix /$prefix for the DNS forwarder (expected /24)"
-    echo "${base%.*}.254"
-}
-
 write_dns_forwarder() {
+
     atomic_write "$DNS_FORWARDER" 0644 <<EOF
 #!/usr/bin/env python3
 # Managed by deploy-tsubasa-stream.sh - do not edit by hand.
 """Plain UDP-53 forwarder on the tunnel address only; no DoT on 853. Relays to
 clean upstreams from this server's own vantage point. Read by the Tsubasa
 Android app in list mode (see DirectList.TUNNEL_DNS)."""
-import os, socket, sys, threading
+import os, socket, sys, threading, time
 BIND = os.environ.get("TS_DNS_BIND", "$(dns_forwarder_addr)")
 UPSTREAM = os.environ.get("TS_DNS_UPSTREAM", "$DNS_UPSTREAM").split()
 TIMEOUT = float(os.environ.get("TS_DNS_TIMEOUT", "3.0"))
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-sock.bind((BIND, 53))
+# The bind address lives on the TUN interface, which the service manager may
+# recreate after this unit started: wait for it instead of dying.
+for attempt in range(30):
+    try:
+        sock.bind((BIND, 53))
+        break
+    except OSError as e:
+        if attempt == 29:
+            print(f"tsubasa-dns: cannot bind {BIND}:53: {e}", file=sys.stderr)
+            sys.exit(1)
+        time.sleep(1)
 def upstream_query(payload):
     for server in UPSTREAM:
         try:
@@ -1076,6 +1159,62 @@ DynamicUser=yes
 WantedBy=multi-user.target
 EOF
     DNS_UNIT_CHANGED="$WRITE_CHANGED"
+}
+
+# Remove the optional forwarder, but only artifacts that carry our marker.
+# Called on install/upgrade when the effective mode is "no" and from uninstall.
+# During a transaction, tx_file_before()/tx_record() let rollback restore the
+# forwarder files, unit activity/enablement and the .254 address.
+remove_dns_forwarder() {
+    local unit="tsubasa-stream-dns.service" addr_unit="tsubasa-stream-dns-addr.service"
+    local addr removed=0
+    addr="$(dns_forwarder_addr)"
+
+    if dns_file_is_ours "$DNS_UNIT"; then
+        if systemctl is-active --quiet "$unit"; then
+            tx_record stopped "$unit"
+        fi
+        if systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+            tx_record disabled "$unit"
+        fi
+        systemctl disable --now "$unit" >/dev/null 2>&1 || warn "could not disable/stop $unit; continuing with file removal"
+        tx_file_before "$DNS_UNIT"
+        rm -f -- "$DNS_UNIT" || die "failed to remove $DNS_UNIT"
+        log "removed $DNS_UNIT"
+        removed=1
+    elif [[ -e "$DNS_UNIT" || -L "$DNS_UNIT" ]]; then
+        warn "left $DNS_UNIT untouched (no marker from this script)"
+    fi
+
+    if dns_file_is_ours "$DNS_ADDR_UNIT"; then
+        if systemctl is-active --quiet "$addr_unit"; then
+            tx_record stopped "$addr_unit"
+        fi
+        if systemctl is-enabled --quiet "$addr_unit" 2>/dev/null; then
+            tx_record disabled "$addr_unit"
+        fi
+        systemctl disable --now "$addr_unit" >/dev/null 2>&1 || warn "could not disable/stop $addr_unit; continuing with file removal"
+        tx_file_before "$DNS_ADDR_UNIT"
+        rm -f -- "$DNS_ADDR_UNIT" || die "failed to remove $DNS_ADDR_UNIT"
+        log "removed $DNS_ADDR_UNIT"
+        removed=1
+    elif [[ -e "$DNS_ADDR_UNIT" || -L "$DNS_ADDR_UNIT" ]]; then
+        warn "left $DNS_ADDR_UNIT untouched (no marker from this script)"
+    fi
+
+    if dns_file_is_ours "$DNS_FORWARDER"; then
+        tx_file_before "$DNS_FORWARDER"
+        rm -f -- "$DNS_FORWARDER" || die "failed to remove $DNS_FORWARDER"
+        log "removed $DNS_FORWARDER"
+        removed=1
+    elif [[ -e "$DNS_FORWARDER" || -L "$DNS_FORWARDER" ]]; then
+        warn "left $DNS_FORWARDER untouched (no marker from this script)"
+    fi
+
+    if ((removed)); then
+        tx_record dnsaddr "$addr/32" "$TUN_IF"
+        ip addr del "$addr/32" dev "$TUN_IF" >/dev/null 2>&1 || true
+    fi
 }
 
 write_sysctl_conf() {
@@ -1358,7 +1497,7 @@ builtin_notice_text() {
     cat <<'NOTICE_EOF'
 Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)
 
-tsubasa-tun 313.05 — https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.05
+tsubasa-tun 313.43 — https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.43
 Licensed under PolyForm Noncommercial License 1.0.0:
 https://polyformproject.org/licenses/noncommercial/1.0.0/
 Noncommercial use only unless separately licensed by the licensor.
@@ -1385,7 +1524,7 @@ install_legal_file() {
             content="$(builtin_notice_text)"
         fi
         atomic_write "$target" 0644 <<<"$content"
-        log "installed built-in $kind fallback at $target (0644); upstream source: https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.05"
+        log "installed built-in $kind fallback at $target (0644); upstream source: https://github.com/AFK-in-RL/tsubasa/releases/tag/v313.43"
     fi
 }
 
@@ -1533,6 +1672,17 @@ preflight_static() {
     if [[ -e "$FIREWALL_UNIT" ]] && ! file_has_marker "$FIREWALL_UNIT"; then
         die "$FIREWALL_UNIT exists and was not created by this script; refusing to overwrite it"
     fi
+    if [[ "$DNS_FORWARDER_ENABLED" == "yes" ]]; then
+        local dns_managed
+        for dns_managed in "$DNS_FORWARDER" "$DNS_UNIT" "$DNS_ADDR_UNIT"; do
+            if [[ -L "$dns_managed" ]]; then
+                die "$dns_managed is a symlink; refusing to manage a path that may redirect writes"
+            fi
+            if [[ -e "$dns_managed" ]] && ! file_has_marker "$dns_managed"; then
+                die "$dns_managed exists and was not created by this script; refusing to overwrite it"
+            fi
+        done
+    fi
     if [[ -e "$SYSCTL_FILE" ]] && ! file_has_marker "$SYSCTL_FILE"; then
         die "$SYSCTL_FILE exists and was not created by this script; refusing to overwrite it"
     fi
@@ -1645,8 +1795,17 @@ start_or_update_firewall() {
 }
 
 start_or_update_dns() {
-    # The address oneshot runs first: the forwarder binds that address.
+    # Runs after start_or_update_service: the TUN may have been recreated by the
+    # main service restart, which drops secondary addresses on it. The forwarder
+    # holds an already-bound UDP socket (valid once the address returns), so the
+    # address only needs to be re-added -- without restarting either unit.
     local addr_unit="tsubasa-stream-dns-addr.service" unit="tsubasa-stream-dns.service"
+    local i
+    for ((i = 0; i < 50; i++)); do
+        if ip link show dev "$TUN_IF" >/dev/null 2>&1; then break; fi
+        sleep 0.2
+    done
+    ip addr replace "$(dns_forwarder_addr)/32" dev "$TUN_IF" >/dev/null 2>&1 || true
     if systemctl is-active --quiet "$addr_unit"; then
         if ((DNS_ADDR_UNIT_CHANGED)); then
             tx_record restarted "$addr_unit"
@@ -1837,14 +1996,28 @@ PY
         [[ -f "$TSUBASA_NOTICE" ]] && grep -qF -- "Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)" "$TSUBASA_NOTICE"
     }
 
+    # During install/upgrade the effective mode decides: an explicit "no" must
+    # not fail on a foreign file left at a forwarder path. doctor has no
+    # effective mode and checks by presence, so a broken installation is
+    # still reported.
+    local dns_check=0
+    if [[ "$DNS_FORWARDER_ENABLED" == "yes" ]]; then
+        dns_check=1
+    elif [[ -z "$DNS_FORWARDER_ENABLED" ]] && dns_forwarder_installed; then
+        dns_check=1
+    fi
     printf '[tsubasa-stream] %s\n' "$label" >&2
     check_wait "tsubasa-stream.service active" systemctl is-active --quiet tsubasa-stream.service
     check_wait "tsubasa-stream-firewall.service active" systemctl is-active --quiet tsubasa-stream-firewall.service
-    check_wait "tsubasa-stream-dns.service active" systemctl is-active --quiet tsubasa-stream-dns.service
-    check "DNS forwarder units are ours" dns_units_ok
-    check_wait "DNS forwarder listens on $(dns_forwarder_addr):53" port_listening udp 53
-    check "DNS forwarder answers a plain UDP 53 query" dns_forwarder_answers
-    check "DNS forwarder serves no DoT on 853" dns_no_dot
+    if ((dns_check)); then
+        check_wait "tsubasa-stream-dns.service active" systemctl is-active --quiet tsubasa-stream-dns.service
+        check "DNS forwarder units are ours" dns_units_ok
+        check_wait "DNS forwarder listens on $(dns_forwarder_addr):53" port_listening udp 53
+        check "DNS forwarder answers a plain UDP 53 query" dns_forwarder_answers
+        check "DNS forwarder serves no DoT on 853" dns_no_dot
+    else
+        printf '  [ OK ] DNS forwarder not installed (not used by default)\n'
+    fi
     check "service unit is ours and starts the pinned binary with expected flags" unit_exec_ok
     check "service unit has TUN capabilities and does not own kernel forwarding" unit_hardening_ok
     check "service unit contains no shared-password source" no_shared_password_in_unit
@@ -1923,7 +2096,17 @@ print_install_plan() {
         log "dry-run: would keep existing device(s) and passwords"
     fi
     log "dry-run: would enable/start tsubasa-stream.service and tsubasa-stream-firewall.service"
-    log "dry-run: would install and start the tunnel DNS forwarder ($DNS_FORWARDER on $(dns_forwarder_addr):53, plain UDP only; the Android app's system resolver)"
+    if [[ "$DNS_FORWARDER_ENABLED" == "yes" ]]; then
+        if dns_forwarder_installed; then
+            log "dry-run: would keep the tunnel DNS forwarder and refresh it if needed ($DNS_FORWARDER on $(dns_forwarder_addr):53, plain UDP only; the Android app's system resolver)"
+        else
+            log "dry-run: would install and start the tunnel DNS forwarder ($DNS_FORWARDER on $(dns_forwarder_addr):53, plain UDP only; the Android app's system resolver)"
+        fi
+    elif dns_forwarder_installed; then
+        log "dry-run: would remove the tunnel DNS forwarder ($DNS_UNIT, $DNS_ADDR_UNIT, $DNS_FORWARDER and $(dns_forwarder_addr)/32 on $TUN_IF); it is optional and off by default"
+    else
+        log "dry-run: would omit the tunnel DNS forwarder (not installed; optional, off by default; pass --dns-forwarder to install it)"
+    fi
     log "dry-run: would write client TOML and QR PNG files to $OUT_DIR (0700, files 0600):"
     if [[ -f "$DEVICE_DIR/${OPT_DEVICE:-phone-01}" ]] || [[ "$(device_count)" -gt 0 ]]; then
         while IFS= read -r action; do
@@ -1956,6 +2139,7 @@ run_install() {
         [[ -n "$OPT_SERVER_HOST" ]] && SERVER_HOST="$OPT_SERVER_HOST"
         [[ -n "$OPT_OUT_DIR" ]] && OUT_DIR="$OPT_OUT_DIR"
     fi
+    resolve_dns_forwarder_mode "$mode"
     validate_port "$LISTEN_PORT" || die "invalid port: $LISTEN_PORT (use 1-65535)"
     if [[ -n "$SERVER_HOST" ]]; then
         validate_server_host "$SERVER_HOST" || die "invalid server host: $SERVER_HOST"
@@ -2020,8 +2204,13 @@ run_install() {
     write_nft_rules
     write_firewall_unit
     write_tsubasa_unit
-    write_dns_forwarder
-    write_dns_units
+    if [[ "$DNS_FORWARDER_ENABLED" == "yes" ]]; then
+        write_dns_forwarder
+        write_dns_units
+    else
+        # Default/off: remove only our own previously installed forwarder.
+        remove_dns_forwarder
+    fi
     atomic_write "$STATE_FILE" 0600 <<<"$(render_state)"
 
     # Enable IPv4 forwarding (live) and journal the previous value if changed.
@@ -2035,7 +2224,9 @@ run_install() {
     systemctl daemon-reload >/dev/null 2>&1 || die "systemctl daemon-reload failed"
     start_or_update_firewall
     start_or_update_service
-    start_or_update_dns
+    if [[ "$DNS_FORWARDER_ENABLED" == "yes" ]]; then
+        start_or_update_dns
+    fi
 
     # Generate client configs/QR only after the server is verified; any failure
     # here rolls the whole operation back.
@@ -2044,6 +2235,11 @@ run_install() {
     tx_commit
     log "install complete (mode=$mode, tsubasa-tun $TSUBASA_TUN_VERSION)"
     log "server: $SERVER_HOST UDP $LISTEN_PORT, TUN $TUN_IF ($SERVER_TUN_ADDR), table $NFT_FAMILY $NFT_TABLE"
+    if [[ "$DNS_FORWARDER_ENABLED" == "yes" ]]; then
+        log "DNS forwarder: enabled ($(dns_forwarder_addr):53, plain UDP only)"
+    else
+        log "DNS forwarder: not installed (optional, off by default)"
+    fi
     log "device configs are in $OUT_DIR (0700); files are 0600 and contain passwords"
     while IFS= read -r name; do
         [[ -n "$name" ]] && log "  device '$name': $OUT_DIR/$name.toml and $OUT_DIR/$name.png"
@@ -2056,6 +2252,16 @@ cmd_install() {
     while (($#)); do
         opt="$1"
         case "$opt" in
+            --dns-forwarder)
+                OPT_DNS_FORWARDER="yes"
+                shift
+                continue
+                ;;
+            --no-dns-forwarder)
+                OPT_DNS_FORWARDER="no"
+                shift
+                continue
+                ;;
             --server-host|--port|--out-dir|--device|--tsubasa-bin|--tsubasa-url)
                 (($# >= 2)) || usage_error "$opt requires a value"
                 value="$2"
@@ -2085,6 +2291,16 @@ cmd_upgrade() {
     while (($#)); do
         opt="$1"
         case "$opt" in
+            --dns-forwarder)
+                OPT_DNS_FORWARDER="yes"
+                shift
+                continue
+                ;;
+            --no-dns-forwarder)
+                OPT_DNS_FORWARDER="no"
+                shift
+                continue
+                ;;
             --tsubasa-bin|--tsubasa-url)
                 (($# >= 2)) || usage_error "$opt requires a value"
                 value="$2"
@@ -2136,6 +2352,9 @@ cmd_status() {
     printf '  nft table: %s %s (%s)\n' "$NFT_FAMILY" "$NFT_TABLE" "$nft_state"
     printf '  ip_forward: %s (original before install: %s)\n' "$fwd" "$(state_get IP_FORWARD_ORIGINAL || true)"
     printf '  tun: %s %s\n' "$TUN_IF" "$SERVER_TUN_ADDR"
+    local dns_state="not installed"
+    if dns_forwarder_installed; then dns_state="installed"; fi
+    printf '  dns forwarder: %s (optional, off by default)\n' "$dns_state"
     printf '  devices (%s):\n' "$n"
     local name
     while IFS= read -r name; do
@@ -2270,7 +2489,10 @@ cmd_uninstall() {
     local own_tsubasa=0 own_fw=0 own_sysctl=0 own_nft=0 own_state=0 own_dns=0 found=0
     file_has_marker "$TSUBASA_UNIT" && { own_tsubasa=1; found=1; }
     file_has_marker "$FIREWALL_UNIT" && { own_fw=1; found=1; }
-    file_has_marker "$DNS_UNIT" && { own_dns=1; found=1; }
+    if dns_file_is_ours "$DNS_UNIT" || dns_file_is_ours "$DNS_ADDR_UNIT" || dns_file_is_ours "$DNS_FORWARDER"; then
+        own_dns=1
+        found=1
+    fi
     file_has_marker "$SYSCTL_FILE" && { own_sysctl=1; found=1; }
     file_has_marker "$NFT_FILE" && { own_nft=1; found=1; }
     state_is_ours && { own_state=1; found=1; }
@@ -2304,7 +2526,7 @@ cmd_uninstall() {
 
     if ((found == 0)); then
         local p
-        for p in "$TSUBASA_UNIT" "$FIREWALL_UNIT" "$SYSCTL_FILE"; do
+        for p in "$TSUBASA_UNIT" "$FIREWALL_UNIT" "$DNS_UNIT" "$DNS_ADDR_UNIT" "$DNS_FORWARDER" "$SYSCTL_FILE"; do
             [[ -e "$p" ]] && warn "left $p (no marker from this script)"
         done
         if [[ -d "$STATE_DIR" ]]; then
@@ -2345,12 +2567,9 @@ cmd_uninstall() {
         warn "left tsubasa-stream-firewall.service untouched (unit file has no marker from this script)"
     fi
     if ((own_dns)); then
-        systemctl disable --now tsubasa-stream-dns.service >/dev/null 2>&1 || true
-        systemctl disable --now tsubasa-stream-dns-addr.service >/dev/null 2>&1 || true
-        rm -f -- "$DNS_UNIT" "$DNS_ADDR_UNIT" "$DNS_FORWARDER"
-        log "removed the DNS forwarder units and $DNS_FORWARDER"
-    elif [[ -e "$DNS_UNIT" || -e "$DNS_ADDR_UNIT" ]]; then
-        warn "left the DNS forwarder units untouched (no marker from this script)"
+        remove_dns_forwarder
+    elif [[ -e "$DNS_UNIT" || -e "$DNS_ADDR_UNIT" || -e "$DNS_FORWARDER" || -L "$DNS_UNIT" || -L "$DNS_ADDR_UNIT" || -L "$DNS_FORWARDER" ]]; then
+        warn "left the DNS forwarder files untouched (no marker from this script)"
     fi
 
     # Our nft table only. The firewall unit's ExecStop normally removed it; this

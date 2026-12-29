@@ -494,12 +494,12 @@ private fun RouteModeSection(state: VpnState, editor: ProfileEditor, enabled: Bo
 }
 
 private fun resolverLabel(mode: ResolverMode): String = when (mode) {
-    ResolverMode.TUNNEL -> "隧道"
+    ResolverMode.PUBLIC -> "默认"
     ResolverMode.CUSTOM -> "自建"
 }
 
 private fun resolverHint(prefs: RoutePrefs): String = when (prefs.resolver) {
-    ResolverMode.TUNNEL -> "系统 DNS 指向出口机上的隧道内转发器（${DirectList.TUNNEL_DNS}），查询经隧道到达，不会被污染，也不会被升级为 DoT。"
+    ResolverMode.PUBLIC -> "系统 DNS 指向不提供 DoT 的公共解析器（${DirectList.PUBLIC_DNS.joinToString("、")}），查询经隧道以明文到达，名单生效；国内域名仍由国内 DNS 直连解析。"
     ResolverMode.CUSTOM -> "系统 DNS 指向你填写的地址（${prefs.resolverAddress}）。它必须是不提供 DoT 的真实解析器，否则名单不生效。"
 }
 
@@ -517,7 +517,7 @@ private fun ResolverDialog(
         text = {
             Column {
                 Text(
-                    "填写服务器隧道网段内的地址（例如 10.10.0.254，不要用 .1/.2/.3）。它必须是你自己搭的、真实可达、且不提供 DoT（TCP 853）的转发器；" +
+                    "填写你自己服务器的公网 IPv4（可跑任意解析器，只要 53 端口以明文 UDP 回答、853 不提供合法 DoT 证书）。查询由手机直连该地址、不进隧道，出口 IP 不出现在 DNS 查询中；" +
                         "名单外的域名会被转发到这个地址解析。",
                     style = MaterialTheme.typography.bodyMedium,
                 )

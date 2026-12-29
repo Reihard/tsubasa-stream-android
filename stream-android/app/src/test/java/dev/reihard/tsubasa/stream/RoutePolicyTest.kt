@@ -295,11 +295,11 @@ class RoutePolicyTest {
         )
     }
 
-    @Test fun persistedConfigResolverFallsBackToTunnel() {
-        // resolver="config" was retired; a device that stored it must land on the default.
-        assertEquals(null, ResolverMode.fromWire("config"))
-        assertEquals(ResolverMode.TUNNEL, RoutePrefsCodec.decode(mapOf(RoutePrefsCodec.RESOLVER to "config")).resolver)
-        assertEquals(ResolverMode.TUNNEL, RoutePrefsCodec.decode(mapOf(RoutePrefsCodec.RESOLVER to "bogus")).resolver)
+    @Test fun persistedRetiredResolverValuesFallBackToPublic() {
+        // resolver="tunnel"/"config" were retired; a stored value must land on the default.
+        assertEquals(ResolverMode.PUBLIC, ResolverMode.fromWire("tunnel"))
+        assertEquals(ResolverMode.PUBLIC, RoutePrefsCodec.decode(mapOf(RoutePrefsCodec.RESOLVER to "config")).resolver)
+        assertEquals(ResolverMode.PUBLIC, RoutePrefsCodec.decode(mapOf(RoutePrefsCodec.RESOLVER to "bogus")).resolver)
     }
 
     @Test fun routePrefsCodecFallsBackSafely() {
@@ -316,7 +316,7 @@ class RoutePolicyTest {
         assertEquals(RouteMode.CN_DIRECT, decoded.mode)
         assertTrue(decoded.rules.isEmpty())
         assertEquals(listOf("10.0.0.0/8"), decoded.direct)
-        assertEquals(ResolverMode.TUNNEL, decoded.resolver)
+        assertEquals(ResolverMode.PUBLIC, decoded.resolver)
         assertEquals(RoutePrefs(), RoutePrefsCodec.decode(emptyMap()))
         // A persisted "custom" mode (retired) decodes to the default mode too.
         assertEquals(RouteMode.CN_DIRECT, RoutePrefsCodec.decode(mapOf(RoutePrefsCodec.MODE to "custom")).mode)

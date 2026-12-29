@@ -16,24 +16,22 @@
 # 不要加入多行字符串或嵌套数组，workflow 的读取器保持简单。
 
 schema = "tsubasa-stream-versions/v1"
-updated = "2026-12-27"
+updated = "2026-12-29"
 
 [tsubasa]
-version = "313.05"
+version = "313.43"
 go_module = "github.com/AFK-in-RL/tsubasa"
-# NOTE: v313.05's GitHub Release assets were rebuilt at 08:04 UTC on 2026-12-27
-# to include commit 14fe23b ("a client that the system gives little room in its
-# socket reads in time"). The tag/Go module v1.313.5 predates that commit, so
-# upstream yamabiko commit ae31ce7 pins tsubasa via this pseudo-version instead.
-# Do not "clean this up" to v1.313.5, which lacks the socket read fix.
-go_version = "v1.313.6-0.20261227080004-14fe23b6c97e"
+# v313.43 is a clean tagged release (2026-12-28). Its tsubasa Go module is the
+# real tag v1.313.43 (includes the first-visit name lookup that lets the server
+# resolve while the client connects, plus the 313.34 route fixes).
+go_version = "v1.313.43"
 
 [yamabiko]
 # 上游核心源码：core job 从该 commit 重建 AAR（build job 用 vendored AAR，见文件头），不使用 latest/分支。
 repo = "AFK-in-RL/yamabiko"
 url = "https://github.com/AFK-in-RL/yamabiko"
-tag = "v313.05"
-commit = "ae31ce7755e535a6d773ce695a1a6fff30d68308"
+tag = "v313.43"
+commit = "00dd9aa243f1be993000579da4210e8cdd2ab021"
 
 [android]
 # Android 移植基线：stream-android/ 从该 commit 移植而来，之后的本仓改动由本仓 git 历史追踪。
@@ -45,15 +43,15 @@ port_tree = "stream-android"
 # 正式包名；debug 包使用 .debug 后缀，可与正式包共存。
 package = "dev.reihard.tsubasa.stream"
 debug_package = "dev.reihard.tsubasa.stream.debug"
-# versionName = "<version_name_prefix>-<versionCode>"，例如 312.25-100001。
-version_name_prefix = "313.05"
+# versionName = "<version_name_prefix>-<versionCode>"，例如 312.25-100000。
+version_name_prefix = "313.43"
 abi = "arm64-v8a"
 min_sdk = 26
 target_sdk = 35
 compile_sdk = 35
-# 版本号下限与默认值。正式发布必须单调递增；100001 是首个基线。
+# 版本号下限与默认值。正式发布必须单调递增；100000 是首个基线。
 version_code_min = 100000
-version_code_default = 100001
+version_code_default = 100002
 
 [toolchain]
 # 与 docs/design/stream-mvp-plan.md 和本地已验证构建保持一致；只在经过测试后升级。
@@ -80,21 +78,21 @@ go_local_verified = "1.27.5"
 
 [core]
 # 发布 APK 实际嵌入的 core AAR（vendored，入库；build job 会校验其 SHA-256）。
-tag = "v313.05"
+tag = "v313.43"
 go_module = "github.com/AFK-in-RL/tsubasa"
-go_version = "v1.313.6-0.20261227080004-14fe23b6c97e"
+go_version = "v1.313.43"
 vendored_aar = "stream-android/app/libs/yamabiko.aar"
-vendored_aar_sha256 = "f1652bb23e7ec5d3663e5942895e3264520c6f92b957debc40922b482051d142"
-vendored_aar_size_bytes = 7097502
+vendored_aar_sha256 = "c68bf31eee5451910aec3882e550aa06e8e0a5e7ed4f9014058773a14186996e"
+vendored_aar_size_bytes = 7265045
 # AAR 内唯一 native 库（与本地 APK 内的一致）。
 vendored_libgojni_path = "jni/arm64-v8a/libgojni.so"
-vendored_libgojni_sha256 = "3b17ad4ad6dae6e2d482fd3fe25c5dd1b4636c2ac15cfecb8d66d54a45ba800a"
+vendored_libgojni_sha256 = "d0a65852c9faf35948159ed5b40236657c73b388c55d9e12f8c390c8e272874d"
 # core job 只验证“能从 pinned 上游重建”，不要求哈希相等（见文件头说明）。
 rebuilt_must_equal_vendored = false
-# 2026-12-27 本地重建记录：WSL2 Ubuntu 26.04，Go 1.27.5，JDK 17.0.21.1，NDK 28.2.13676358，
-# gomobile v0.0.0-20261210021432-8278c22f72ca，上游 f1d997df（v312.25）。gomobile 的 go get
-# 把 x/crypto v0.58.0→v0.61.0、x/net v0.60.0→v0.65.0、x/sys v0.50.0→v0.51.0 解析到更新版本
-# 并新增 x/mod、x/sync、x/tools（见文件头说明：重建哈希不可复现属预期）。
+# 2026-12-29 本地重建记录：WSL2 Ubuntu 26.04，Go 1.27.5，JDK 17.0.21.1，NDK 28.2.13676358，
+# gomobile v0.0.0-20261210021432-8278c22f72ca，上游 00dd9aa（v313.43，tsubasa v1.313.43）。
+# gomobile 的 go get 把 x/mod v0.26.0→v0.44.0、x/sync v0.16.0→v0.25.0、x/tools v0.35.0→v0.54.0
+# 解析到更新版本（见文件头说明：重建哈希不可复现属预期）。
 
 [artifacts]
 # scripts/build-stream-apk.sh 把产物写到该目录（仓库根相对路径）。
@@ -108,7 +106,7 @@ name_prefix = "tsubasa-stream"
 metadata = ["SHA256SUMS", "build-info.json", "build-info.md"]
 
 [release]
-# 发布 tag 形如 stream-v312.25-100001；push 该 tag（或在 tag 上 dispatch 且勾选 publish）时：
+# 发布 tag 形如 stream-v312.25-100000；push 该 tag（或在 tag 上 dispatch 且勾选 publish）时：
 # 先由 prepare 校验 tag commit 是默认分支祖先、versionCode 严格大于既有 stream-v* tag/release、
 # 同一 tag 无既有 Release；再进入受保护 environment `stream-release` 的 release job，
 # 签名 secrets 齐全时才创建 GitHub Release（不覆盖已有 Release）。

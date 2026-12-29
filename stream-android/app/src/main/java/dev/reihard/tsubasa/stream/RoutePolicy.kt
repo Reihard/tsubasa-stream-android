@@ -41,7 +41,7 @@ data class RoutePrefs(
     val mode: RouteMode = RouteMode.CN_DIRECT,
     val rules: List<String> = emptyList(),      // user rules, each "kind,value,way"
     val direct: List<String> = emptyList(),     // user IPv4 CIDRs
-    val resolver: ResolverMode = ResolverMode.TUNNEL,
+    val resolver: ResolverMode = ResolverMode.PUBLIC,
     val resolverAddress: String = "",
 )
 
@@ -53,17 +53,19 @@ data class RoutePrefs(
  */
 enum class ResolverMode(val wire: String) {
     /**
-     * The forwarder on the exit server, bound to the tunnel network
-     * ([DirectList.TUNNEL_DNS]). Questions travel inside the tunnel — no on-path
-     * poisoning, no DoT — and are answered from the exit's own clean vantage point.
+     * Public resolvers that serve plain UDP 53 without a DoT certificate on TCP
+     * 853 ([DirectList.PUBLIC_DNS]). Handed to the system only in list mode so
+     * Android keeps its questions in plain UDP where the names desk reads them.
      */
-    TUNNEL("tunnel"),
+    PUBLIC("public"),
 
     /** An address the user runs, or a public resolver that serves no DoT on 853. */
     CUSTOM("custom");
 
     companion object {
-        fun fromWire(v: String?): ResolverMode? = entries.firstOrNull { it.wire == v }
+        /** Unknown or retired values ("tunnel", "config", null) read as PUBLIC. */
+        fun fromWire(v: String?): ResolverMode =
+            if (v == CUSTOM.wire) CUSTOM else PUBLIC
     }
 }
 

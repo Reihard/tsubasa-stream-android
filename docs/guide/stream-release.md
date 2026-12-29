@@ -14,17 +14,14 @@
 | [stream-android/](../../stream-android/) | 流模式 APK 的权威源码树 |
 | [docs/guide/signing.md](stream-release.md) | 既有 Tsubasa 发布证书的生成、备份与轮换说明 |
 
-> 状态（2026-12-25）：工作流与版本锁已按契约写好。GitHub Actions 的 build CI 已在
-> `develop` 上实跑成功（run `51629079574`，prepare/core/build 均通过；release job 因
-> branch push 被跳过）。已用现有 Tsubasa 发布证书在本地通过
-> `scripts/build-stream-apk.sh --all` 产出签名 release：
-> `tsubasa-stream-v310.34-100000-arm64-release.apk`（2026-12-25 分流版，SHA-256
-> `b6ef599f3c32bcd9630563d523121522eb071b4a354ad06b1d4aa54fdde6c728`，证书指纹
+> 状态（2026-12-29）：版本锁为 Tsubasa / Yamabiko **313.43**，默认 versionCode `100002`，
+> 发布 tag `stream-v313.43-100002`。正式签名包
+> `tsubasa-stream-v313.43-100002-arm64-release.apk` 已在本地构建并验证（26,501,276 B，SHA-256
+> `d995d205228bb9df51984464a63fec5a8a5688ec49451d433b2b0453b597b83d`，证书指纹
 > `03:BF:57:14:D7:19:8F:C5:DF:5B:11:26:2B:FF:E6:51:B3:31:2F:C8:74:07:F5:B4:C6:4A:A3:76:F6:FF:BD:02`），
-> 尚未发布 GitHub Release。真机验收、release/signing job 实跑与仓库级许可等仍见第 8 节“未验证项”。
-> 分流重构审计见 [stream-routing-audit.md](../design/stream-routing-app-policy.md)，独立 QA
-> 见 [stream-routing-verification.md](stream-release.md)；整体仍为
-> **NO-GO**；本文档只描述发布机制，不代表已满足全部发布门槛。
+> 已随 [Release stream-v313.43-100002](https://github.com/Reihard/tsubasa-stream-android/releases/tag/stream-v313.43-100002) 发布。本地门禁：单测 81/81、lint 0 error / 12 warning、`check-apk.sh`
+> debug 79/79 与 signed release 78/78、QR roundtrip PASS、routing roundtrip PASS、服务端离线
+> 476 passed / 0 failed。本文档描述发布机制；历史版本状态见第 10 节变更记录，仍未验证的事项见第 8 节。
 
 ## 1. 版本锁
 
@@ -32,25 +29,25 @@
 
 | 项目 | 值 |
 | --- | --- |
-| Tsubasa | `313.05`；Go 模块 `github.com/AFK-in-RL/tsubasa v1.313.6-0.20261227080004-14fe23b6c97e`（见下方说明） |
-| Yamabiko 上游 | tag `v313.05`，commit `ae31ce7755e535a6d773ce695a1a6fff30d68308` |
+| Tsubasa | `313.43`；Go 模块 `github.com/AFK-in-RL/tsubasa v1.313.43`（见下方说明） |
+| Yamabiko 上游 | tag `v313.43`，commit `00dd9aa243f1be993000579da4210e8cdd2ab021` |
 | Android 移植基线 | `aiyou1124/yamabiko-android` commit `1073ee991c71ded6b790dd7a3aab9251f253a1c9` |
 | 发布包名 | `dev.reihard.tsubasa.stream`（debug 为 `dev.reihard.tsubasa.stream.debug`） |
-| versionCode / versionName | `<versionCode>` / `313.05-<versionCode>`；下限 `100000` |
+| versionCode / versionName | `<versionCode>` / `313.43-<versionCode>`；下限 `100000`，默认 `100002` |
 | SDK / ABI | minSdk 26，target/compileSdk 35；仅 `arm64-v8a` |
 | 工具链 | JDK 17（Temurin）、Android SDK 35、build-tools 35.0.0、NDK 28.2.13676358 |
 | Gradle / AGP / Kotlin / Compose BOM | 8.10.2（wrapper 发行包 SHA-256 已锁）/ 8.7.3 / 2.2.21 / 2025.05.01 |
 | gomobile / gobind | `golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca` |
 | Go | 由上游 `go.mod` 决定（当前 `go 1.27.5`；本地基线用 1.27.5 验证） |
 | runner | `ubuntu-24.04` |
-| 发布 tag | `stream-v313.05-<versionCode>` |
-| vendored core AAR | `stream-android/app/libs/yamabiko.aar`，SHA-256 `f1652bb23e7ec5d3663e5942895e3264520c6f92b957debc40922b482051d142`，7,097,502 B；`jni/arm64-v8a/libgojni.so` SHA-256 `3b17ad4ad6dae6e2d482fd3fe25c5dd1b4636c2ac15cfecb8d66d54a45ba800a`（2026-12-27 本地从 `ae31ce7` 重建） |
+| 发布 tag | `stream-v313.43-<versionCode>` |
+| vendored core AAR | `stream-android/app/libs/yamabiko.aar`，SHA-256 `c68bf31eee5451910aec3882e550aa06e8e0a5e7ed4f9014058773a14186996e`，7,265,045 B；`jni/arm64-v8a/libgojni.so` SHA-256 `d0a65852c9faf35948159ed5b40236657c73b388c55d9e12f8c390c8e272874d`（2026-12-29 本地从 `00dd9aa` 重建） |
 
 > 313 与 310/312 属于同一 wire generation（上游：“works with any 310 or 312 at the other end”），
 > 客户端可先升、服务端后升；Go 1.27.5 是上游 `go.mod` 的要求。
-> `v1.313.6-0.20261227080004-14fe23b6c97e` 是上游 `yamabiko v313.05` `go.mod` 自带的伪版本：
-> 官方在 2026-12-27 08:04 UTC 重建了 `v313.05` Release 二进制（补入 socket rmem 提交 `14fe23b`），
-> 但 `v1.313.5` tag 没有重打，所以 `go.mod` 直接钉在该 commit 的伪版本上。CI `core` job 的
+> `github.com/AFK-in-RL/tsubasa v1.313.43` 是 2026-12-28 的正式 tag（含首访名称查询与 313.34 的
+> 路由修复）。313.05 时期上游曾在发布后重建归档、`go.mod` 指向伪版本；313.43 已回到正常 tag。
+> CI `core` job 的
 > `grep -Fq "github.com/AFK-in-RL/tsubasa ${TSUBASA_GO_VERSION}" go.mod` 与此严格一致。
 > `scripts/build-stream-apk.sh` 在 vendored 路径会把实际 AAR 哈希与锁文件比对，`PENDING_*` 或不匹配直接拒绝构建。
 
@@ -87,16 +84,16 @@
 
 | 事件 | 条件 | 结果 |
 | --- | --- | --- |
-| `push` 分支 | `main` 或 `develop`，且改动命中 `stream-android/**`、`scripts/build-stream-apk.sh`、`.github/workflows/stream-android.yml`、`versions.lock` 之一 | 运行 prepare → core → build；**不创建 Release**。versionCode 默认 100000 |
-| `push` tag | tag 名匹配 `stream-v313.05-<versionCode>`，且 commit 是默认分支祖先、versionCode 大于既有 `stream-v*` tag/release | 运行 prepare → core → build → release（需 environment 审批）。**四个签名 secrets 齐全时**签名并创建 GitHub Release；全缺时 release job 警告并跳过签名/发布，只保留 debug/unsigned artifact；部分配置则失败 |
-| `workflow_dispatch`（分支） | 可选输入 `version_code`（默认 `100000`） | 只构建、上传 artifact；`publish=true` 会被拒绝；`version_code` 可用来试跑其他版本号；**不进入 release job** |
+| `push` 分支 | `main` 或 `develop`，且改动命中 `stream-android/**`、`scripts/build-stream-apk.sh`、`.github/workflows/stream-android.yml`、`versions.lock` 之一 | 运行 prepare → core → build；**不创建 Release**。versionCode 默认取 `versions.lock` 的 `version_code_default`（当前 `100002`） |
+| `push` tag | tag 名匹配 `stream-v313.43-<versionCode>`，且 commit 是默认分支祖先、versionCode 大于既有 `stream-v*` tag/release | 运行 prepare → core → build → release（需 environment 审批）。**四个签名 secrets 齐全时**签名并创建 GitHub Release；全缺时 release job 警告并跳过签名/发布，只保留 debug/unsigned artifact；部分配置则失败 |
+| `workflow_dispatch`（分支） | 可选输入 `version_code`（默认 `100002`） | 只构建、上传 artifact；`publish=true` 会被拒绝；`version_code` 可用来试跑其他版本号；**不进入 release job** |
 | `workflow_dispatch`（tag） | 可选输入 `publish`（默认 `false`） | `version_code` 输入被忽略（以 tag 为准）；未勾选只构建 artifact（仍校验祖先）；勾选 `publish` 才进入 release job，经 environment 审批且签名成功才创建 Release |
 | 其他 tag / 其他分支 | 不匹配 | 不运行 |
 | `pull_request` / `schedule` | — | **不触发**（因此 fork PR 拿不到任何 secrets） |
 
 补充：
 
-- tag 必须严格匹配 `stream-v313.05-<数字>`；`stream-v312.26-…` 等与锁不一致的 tag 会在
+- tag 必须严格匹配 `stream-v313.43-<数字>`；`stream-v312.26-…` 等与锁不一致的 tag 会在
   prepare 失败。tag 推送不评估 `paths` 过滤。
 - **发布资格（prepare 用 `gh api` + `github.token` 只读校验，不涉及签名 secrets）**：
   - tag 指向的 commit（`github.sha`）必须是默认分支
@@ -124,7 +121,7 @@ prepare ──┬─> core  ──┐
 ### 3.1 `prepare`
 
 - 读取 `versions.lock`，校验 schema、版本关系、tag 格式、versionCode 范围；
-- 计算产物 stem：`tsubasa-stream-v313.05-<versionCode>-arm64`、Release tag 与是否发布；
+- 计算产物 stem：`tsubasa-stream-v313.43-<versionCode>-arm64`、Release tag 与是否发布；
 - tag 事件：用 `gh api`（`github.token`，只读）校验 commit 是默认分支祖先；`publish` 时再
   校验 versionCode 严格大于既有 `stream-v*` tag/release 的最大值，且同一 tag 没有既有
   Release（见第 2 节）；
@@ -133,7 +130,7 @@ prepare ──┬─> core  ──┐
 
 ### 3.2 `core`（重建 core AAR，验证门禁）
 
-- checkout 固定上游 `AFK-in-RL/yamabiko` @ `ae31ce7…` 到 `.upstream/yamabiko`；
+- checkout 固定上游 `AFK-in-RL/yamabiko` @ `00dd9aa…` 到 `.upstream/yamabiko`；
 - 用上游 `go.mod` 安装 Go，`go mod verify`、`go test -mod=readonly -count=1 ./mobile`
   （该提交的 `mobile` 包实际没有测试文件，这一步是编译验证）；
 - 执行 `bash scripts/build-stream-apk.sh --rebuild-core --skip-tests --debug --build-number <code>`，
@@ -186,7 +183,7 @@ AAR 构建；`core` job 只证明“固定上游源码可以重建”。重建 A
   `SHA256SUMS`、`build-info.json` 与 APK 的一致性、包名/版本/ABI/allowBackup/zipalign/
   许可资产后再签名；
 - 用 `apksigner` 对 unsigned release APK 签名，输出
-  `tsubasa-stream-v313.05-<code>-arm64-release.apk`；
+  `tsubasa-stream-v313.43-<code>-arm64-release.apk`；
 - 校验 v2 签名方案、不是 Android Debug 证书、签名证书 SHA-256 **等于**
   `versions.lock` 中的 `[signing] expected_certificate_sha256`（证书 pin）；
 - 更新 `build-info.json` / `build-info.md`：`release` 条目与 `artifacts[]` 中 release 条目
@@ -307,13 +304,13 @@ environment 审批”的检查；以下 GitHub 设置需要管理员在仓库里
 1. 确认 `stream-android/` 的代码、vendored AAR、许可文件与 `versions.lock` 已按变更更新，
    `scripts/build-stream-apk.sh` 常量同步；
 2. 确定新的 `versionCode`（必须大于上一次发布，≥ 100000）；`versionName` 自动为
-   `313.05-<versionCode>`；
+   `313.43-<versionCode>`；
 3. 完成 4.3 的仓库保护设置（默认分支保护、environment `stream-release` 的 required
    reviewers 与 deployment branches/tags、`stream-v*` tag 规则、签名 secrets 只放在
    environment）；
 4. 把发布提交合入**默认分支**（`main` 或 `develop`）并跑通一次分支 push 的 CI（或本地
    `--all`）；tag 必须指向默认分支历史中的 commit；
-5. 在对应 commit 打并推送 tag：`stream-v313.05-<versionCode>`；versionCode 必须大于既有
+5. 在对应 commit 打并推送 tag：`stream-v313.43-<versionCode>`；versionCode 必须大于既有
    `stream-v*` tag/release；
 6. CI 自动完成 prepare（发布资格检查）→ core 重建验证 → 测试/lint/assemble → 进入
    `stream-release` environment 等待审批；
@@ -322,21 +319,23 @@ environment 审批”的检查；以下 GitHub 设置需要管理员在仓库里
    debug/unsigned artifact）；部分配置则失败；
 8. 检查 Release 资产与 `SHA256SUMS`，在真机验收后分发。
 
-也可以不推 tag：在 `stream-v313.05-<code>` 对应的 tag 上运行 `workflow_dispatch`，勾选
+也可以不推 tag：在 `stream-v313.43-<code>` 对应的 tag 上运行 `workflow_dispatch`，勾选
 `publish`（默认不勾）后手动触发发布。分支上的 `workflow_dispatch` 永远不发布。
 
 **重复发布保护**：同一个 tag 已存在 GitHub Release 时 prepare 与 release job 都会失败，
 不会覆盖已发布的 APK。需要重新发布时提升 `versionCode` 并推新 tag。
 
-**正式包只允许来自 CI 的 `release` job**：本地 `scripts/build-stream-apk.sh --release` 配合
-签名环境变量得到的 `…-release.apk` 仅用于本地测试/预演，不作为发布资产分发；审计 P1-3 指出
-本地脚本的签名/元数据自证不足，正式发布必须使用 CI 独立 job 的断言与产物（见第 8 节）。
+**签名与上传现状**：工作流设计了独立的 CI `release` job（见 3.4），但公开仓库未配置
+`ANDROID_KEYSTORE_*` secrets，签名 job 目前被跳过。已发布的正式包（含本次 313.43）均由本地
+`scripts/build-stream-apk.sh --release` 用现有发布证书签名，再上传到 GitHub Release；
+`check-apk.sh`、证书 pin 与 `build-info` 断言用于本地自证。审计 P1-3 指出的“本地脚本自证不足、
+应由 CI 独立 job 断言”的问题仍成立，CI 独立签名 job 尚未实跑（见第 8 节）。
 
 ## 6. 产物与验证
 
 ### 6.1 名称
 
-`<stem>` = `tsubasa-stream-v313.05-<versionCode>-arm64`。
+`<stem>` = `tsubasa-stream-v313.43-<versionCode>-arm64`。
 
 | Artifact / 文件 | 说明 |
 | --- | --- |
@@ -355,11 +354,11 @@ environment 审批”的检查；以下 GitHub 设置需要管理员在仓库里
 ```bash
 cd <下载的 release 资产目录>
 sha256sum -c SHA256SUMS
-apksigner verify --verbose --print-certs tsubasa-stream-v313.05-<code>-arm64-release.apk
-aapt dump badging tsubasa-stream-v313.05-<code>-arm64-release.apk | grep -E "package:|native-code|application-debuggable"
-aapt dump xmltree tsubasa-stream-v313.05-<code>-arm64-release.apk AndroidManifest.xml | grep -E "allowBackup|debuggable"
-zipalign -c -P 16 4 tsubasa-stream-v313.05-<code>-arm64-release.apk
-unzip -l tsubasa-stream-v313.05-<code>-arm64-release.apk | grep -E "assets/(LICENSE|NOTICE|third_party|dependencies)"
+apksigner verify --verbose --print-certs tsubasa-stream-v313.43-<code>-arm64-release.apk
+aapt dump badging tsubasa-stream-v313.43-<code>-arm64-release.apk | grep -E "package:|native-code|application-debuggable"
+aapt dump xmltree tsubasa-stream-v313.43-<code>-arm64-release.apk AndroidManifest.xml | grep -E "allowBackup|debuggable"
+zipalign -c -P 16 4 tsubasa-stream-v313.43-<code>-arm64-release.apk
+unzip -l tsubasa-stream-v313.43-<code>-arm64-release.apk | grep -E "assets/(LICENSE|NOTICE|third_party|dependencies)"
 ```
 
 预期：`sha256sum -c` 输出 `OK`；`apksigner` 显示 `Verifies`、v2 `true`、证书 SHA-256 为
@@ -377,7 +376,7 @@ manifest 的 `allowBackup` 为 `0x0`；`zipalign` 无输出且退出码 0。
 - build：vendored AAR 哈希、工具链/SDK pin、单元测试与 lint 结果、`build-info` 字段
   （含 `toolchain.buildTools=35.0.0`、`verification`、`licenses`、各 artifact 的证书字段）、
   包名/版本/ABI/debuggable/allowBackup/zipalign、APK 内 `licenses.assets` 列出的全部许可
-  资产（当前 24 个，含 `MavenDependencies-LICENSE`、`Apache-2.0.txt`、CameraX/ZXing/libyuv）
+  资产（当前 27 个，含 `MavenDependencies-LICENSE`、`Apache-2.0.txt`、CameraX/ZXing/libyuv）
   与 Required Notice；
 - release：第一步检查 secrets（四个齐全 / 全无则警告并跳过 / 部分失败 / alias 必须为
   `tsubasa`）；仅在齐全时执行后续：重新做 build 的 APK 断言、v2 签名、非 debug 证书、
@@ -405,10 +404,11 @@ manifest 的 `allowBackup` 为 `0x0`；`zipalign` 无输出且退出码 0。
 - 分发副本时，必须让接收者同时获得许可条款（或条款 URL）以及 `Required Notice:` 行；
   不得移除 `LICENSE`、`NOTICE`、`third_party/tsubasa/` 与依赖许可文本。修改/新作品同样受
   非商业条款约束。
-- APK 内当前携带 **24 个许可资产**（`build-info.json` 的 `licenses.assets`）：
+- APK 内当前携带 **27 个许可资产**（`build-info.json` 的 `licenses.assets`）：
   `assets/LICENSE`、`assets/NOTICE`、`assets/third_party/tsubasa/{LICENSE,NOTICE}`、
+  `assets/third_party/cn-direct-list/{LICENSE,README.md}`、
   `assets/dependencies/` 下的 `Go.txt`、`Apache-2.0.txt`、`MavenDependencies-LICENSE`、
-  `libyuv-LICENSE`、CameraX 5 个模块、ZXing、gvisor/btree/x/* 等 Go 模块许可。其中
+  `libyuv-LICENSE`、CameraX 5 个模块、ZXing、gvisor/btree/x/*（含 `golang.org_x_exp`）等 Go 模块许可。其中
   `MavenDependencies-LICENSE` 列出 102 个 runtime Maven 模块（AndroidX、Compose、Kotlin、
   coroutines、CameraX、ZXing）并附 Apache-2.0 全文——这是 2026-12-24 stream-hardening
   （task-6）补齐的，对应审计 P1-1。CI 会断言 `licenses.assets` 中的全部路径都存在于 APK，
@@ -441,11 +441,16 @@ manifest 的 `allowBackup` 为 `0x0`；`zipalign` 无输出且退出码 0。
 
 ## 8. 未验证项与已知限制
 
+> 2026-12-29 注：以下清单写于 2026-12-24/25 初版发布机制落地时，保留为历史记录。
+> 此后本地已用现有发布证书签名并验证过正式包（310.34、313.05、313.43）；313.43 的正式签名包
+> 已在本地构建并验证，并随 [Release stream-v313.43-100002](https://github.com/Reihard/tsubasa-stream-android/releases/tag/stream-v313.43-100002) 发布。CI 的 `release` job 仍未用真实 secrets
+> 实跑；instrumentation 未执行，313.43 真机为 Sony H8296 / Android 10 单设备部分验证（连接、出口、国内直连），完整矩阵未跑。
+
 工作流按契约与源码实际接口编写。已做的**本地**检查：YAML 解析、每个 `run` 块的
 `bash -n`、内嵌 Python 编译；`prepare` 的分支/tag/versionCode/发布资格逻辑用 `gh` stub
 模拟；`release` 的 secrets 检测逻辑模拟；用 task-6 hardening 后的真实 unsigned release APK
 （`6788ca89…`）在 WSL + build-tools 35.0.0 上跑通更新后的 build job APK 校验步骤（含
-`verification`、`licenses` 与 24 个许可资产）；用**临时测试 keystore** 模拟 release job 的
+`verification`、`licenses` 与当时的许可资产清单）；用**临时测试 keystore** 模拟 release job 的
 `apksigner` 签名、证书解析/pin、`build-info` 新证书字段（`certificateSha256`/
 `certificateDn`/`signatureSchemes`）与 `verification`/`build-info.md` 更新、`SHA256SUMS`
 重算。
@@ -504,16 +509,16 @@ manifest 的 `allowBackup` 为 `0x0`；`zipalign` 无输出且退出码 0。
 bash scripts/build-stream-apk.sh
 
 # CI build job 等价：debug + unsigned release + 测试/lint（无签名 env）
-bash scripts/build-stream-apk.sh --all --build-number 100000
+bash scripts/build-stream-apk.sh --all --build-number 100002
 
 # CI core job 等价：先从固定上游重建 AAR；需要 Go 与上游 checkout（或用 YAMABIKO_UPSTREAM）
 YAMABIKO_UPSTREAM=/path/to/yamabiko-checkout \
-  bash scripts/build-stream-apk.sh --rebuild-core --skip-tests --debug --build-number 100000
+  bash scripts/build-stream-apk.sh --rebuild-core --skip-tests --debug --build-number 100002
 
 # 本地签名（可选；CI 不走这条路径）
 TSUBASA_STREAM_KEYSTORE_BASE64="$(base64 -w0 ~/.tsubasa-signing/tsubasa-release.jks)" \
 TSUBASA_STREAM_KEYSTORE_PASSWORD=... TSUBASA_STREAM_KEY_ALIAS=tsubasa TSUBASA_STREAM_KEY_PASSWORD=... \
-  bash scripts/build-stream-apk.sh --release --build-number 100000
+  bash scripts/build-stream-apk.sh --release --build-number 100002
 ```
 
 环境变量：`JAVA_HOME`、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）、`ANDROID_NDK_HOME`；
@@ -525,7 +530,7 @@ TSUBASA_STREAM_KEYSTORE_PASSWORD=... TSUBASA_STREAM_KEY_ALIAS=tsubasa TSUBASA_ST
 | `签名 secrets 不完整，已设置: …`（release job） | 四个 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 必须全有或全无；检查是否误把其中一部分放到了 environment secrets |
 | `ANDROID_KEY_ALIAS 与 versions.lock [signing] expected_alias 不一致`（release job） | secret 的 alias 必须是 `tsubasa` |
 | `签名证书 SHA-256 (...) 与 versions.lock 中的 ... 不一致` | secrets 里的 keystore 不是 `docs/guide/signing.md` 的现有发布证书；换回正确 keystore，或经审核后更新 `expected_certificate_sha256` |
-| `tag '…' does not match stream-v312.25-<versionCode>` | tag 名不对；使用 `stream-v312.25-<数字>` |
+| `tag '…' does not match stream-v313.43-<versionCode>` | tag 名不对；使用 `stream-v313.43-<数字>` |
 | `versionCode … outside [100000, 2100000000]` | 提升 versionCode |
 | `tag … points to …, which is not an ancestor of the default branch …` | 先把发布提交合入默认分支（`main`/`develop`），再在默认分支历史中的 commit 上打 tag；不要从未合入分支推 `stream-v*` |
 | `versionCode … must be greater than the existing stream-v* tag/release versionCode (max …)` | 提升 versionCode 并使用新 tag；不要复用旧版本号 |
@@ -577,3 +582,18 @@ TSUBASA_STREAM_KEYSTORE_PASSWORD=... TSUBASA_STREAM_KEY_ALIAS=tsubasa TSUBASA_ST
   debug APK `3224fa70b3f7d14b4519c9acf54fb993f91bd0cab0b86a249d64fd9fb8e82a6b`，unsigned release APK
   `b70680cb914218c2ff660b37bbc7e40e13874fe25cbc0fe628e5448dfce4d794`。未签名发布、未真机回归。详见
   `docs/reviews/upgrade-313.05-assessment.md`。
+- 2026-12-28：公开 Release `stream-v313.05-100001` 发布（签名 APK SHA-256
+  `deefb222e31e1f462f28744b871edc926930954ca1bb1432981ee5c6f7fe4427`，26,025,214 B）。同日代码升到
+  **313.33**：DNS 入口改为“默认”公共无 DoT 解析器（UltraDNS/Vercara `156.154.70.1` +
+  `156.154.71.1`，查询经隧道）与“自建”（手机直连用户自己的公网解析器），旧 `tunnel`/`config`
+  解码为 PUBLIC；服务端转发器改为可选（`install` 默认不装、`upgrade` 保留、`--no-dns-forwarder`
+  只移除带标记文件）。
+- 2026-12-29：升级 Tsubasa / Yamabiko **313.43**（Yamabiko commit `00dd9aa243f1be993000579da4210e8cdd2ab021`；
+  Go 模块 `v1.313.43`）；versionName 前缀 `313.43`、产物 stem `tsubasa-stream-v313.43-<versionCode>-arm64`、
+  发布 tag `stream-v313.43-<versionCode>`，`version_code_default=100002`。vendored AAR 重建入库
+  （SHA-256 `c68bf31e…`，7,265,045 B；`libgojni.so` `d0a65852…`）。本地门禁：单测 81/81、lint
+  0 error / 12 warning、`check-apk.sh` debug 79/79 与 signed release 78/78、QR roundtrip PASS、
+  routing roundtrip PASS、服务端离线 476 passed / 0 failed。正式签名包
+  `tsubasa-stream-v313.43-100002-arm64-release.apk`（SHA-256
+  `d995d205228bb9df51984464a63fec5a8a5688ec49451d433b2b0453b597b83d`，26,501,276 B）已本地构建并验证，
+  并随 Release `stream-v313.43-100002` 发布。适配 `Mobile.TunnelControl` 的 `*mobile.Answer{Status, Body}` 返回类型。

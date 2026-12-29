@@ -2,37 +2,39 @@
 
 Tsubasa 流模式的 Android MVP 客户端。基于固定版本的
 [aiyou1124/yamabiko-android](https://github.com/aiyou1124/yamabiko-android)
-`1073ee991c71ded6b790dd7a3aab9251f253a1c9` 移植，内置 Yamabiko `v313.05`
-（commit `ae31ce7755e535a6d773ce695a1a6fff30d68308`）的 arm64 Go 核心绑定
+`1073ee991c71ded6b790dd7a3aab9251f253a1c9` 移植，内置 Yamabiko `v313.43`
+（commit `00dd9aa243f1be993000579da4210e8cdd2ab021`）的 arm64 Go 核心绑定
 `app/libs/yamabiko.aar`。本目录是权威源码树；根目录的
 `scripts/build-stream-apk.sh` 负责构建与打包。
 
-> 2026-12-27：版本已升到 Yamabiko `v313.05`（其 `go.mod` 固定 Tsubasa 伪版本
-> `v1.313.6-0.20261227080004-14fe23b6c97e`，对应官方 08:04 UTC 重建归档）；`app/libs/yamabiko.aar`
-> 已从 `ae31ce7` 重建并入库（SHA-256 `f1652bb23e7ec5d3663e5942895e3264520c6f92b957debc40922b482051d142`，
-> `libgojni.so` `3b17ad4ad6dae6e2d482fd3fe25c5dd1b4636c2ac15cfecb8d66d54a45ba800a`），
-> 适配了 313.05 新增的 `PacketFlow.ChangeSettings` 回调（App 侧忽略运行时策略改写，退出只走完整重连）。
-> 本地单测 81/81、lint 0E/8W、`check-apk.sh` 79/79 + 75/75 通过。真机（Sony H8296，
-> Android 10，Private DNS 自动）已验证全新安装默认策略即生效（见“分流策略”）。
+> 2026-12-29：版本已升到 Tsubasa / Yamabiko `313.43`（Go 模块 `v1.313.43`）；
+> `app/libs/yamabiko.aar` 已从 `00dd9aa` 重建并入库（SHA-256
+> `c68bf31eee5451910aec3882e550aa06e8e0a5e7ed4f9014058773a14186996e`，7,265,045 B，
+> `libgojni.so` `d0a65852c9faf35948159ed5b40236657c73b388c55d9e12f8c390c8e272874d`）。
+> 适配了 313.05 新增的 `PacketFlow.ChangeSettings` 回调（App 侧忽略运行时策略改写，退出只走完整重连），
+> 以及 313.43 mobile 绑定的 `Mobile.TunnelControl` 返回类型变更（`*mobile.Answer{Status, Body}`）。
+> 本地单测 81/81、lint 0E/12W、`check-apk.sh` debug 79/79 与 signed release 78/78 通过。
+> 真机（Sony H8296，Android 10，Private DNS 自动）的默认策略验证记录见“分流策略”；该记录采集于
+> 313.05 时期，313.43 本次发布提供的是本地门禁结果（见 `artifacts/stream-android/build-info.md`）。
 
 | 项目 | 值 |
 | --- | --- |
 | 应用名 | Tsubasa 流模式 |
 | release 包名 | `dev.reihard.tsubasa.stream` |
 | debug 包名 | `dev.reihard.tsubasa.stream.debug`（与 release 共存） |
-| versionCode / versionName | `<buildNumber>` / `313.05-<buildNumber>`，默认 100000 |
+| versionCode / versionName | `<buildNumber>` / `313.43-<buildNumber>`；构建脚本默认 100000，CI 默认取 `versions.lock` 的 `version_code_default=100002` |
 | SDK | minSdk 26 / targetSdk 35 / compileSdk 35 |
 | ABI | `arm64-v8a` |
-| 核心 | Yamabiko `v313.05`（Tsubasa `v1.313.6-0.20261227080004-14fe23b6c97e`），Go 1.27.5（上游 `go.mod` 要求） |
+| 核心 | Yamabiko `v313.43`（Tsubasa `v1.313.43`），Go 1.27.5（上游 `go.mod` 要求） |
 
 ## 构建
 
-在 WSL/Linux 中从 Tsubasa-Android 仓库根目录运行：
+在 WSL/Linux 中从仓库根目录运行：
 
 ```bash
 bash scripts/build-stream-apk.sh                 # debug + 单元测试 + lint
 bash scripts/build-stream-apk.sh --all           # debug + release（无签名材料时为 unsigned）
-bash scripts/build-stream-apk.sh --release --build-number 100001
+bash scripts/build-stream-apk.sh --release --build-number 100002
 bash scripts/build-stream-apk.sh --all --rebuild-core   # 先从固定上游重建 Go 核心 AAR
 ```
 
@@ -48,7 +50,7 @@ JDK 17、Android SDK 与 Go。
 `--rebuild-core` 时使用 `YAMABIKO_UPSTREAM`（否则若存在
 `stream-android/.upstream/yamabiko` 就用它，否则按固定 commit 浅克隆到构建缓存
 `$TSUBASA_STREAM_BUILD_DIR/upstream-yamabiko`，不写仓库源码树），校验
-HEAD 必须等于 `ae31ce7755e535a6d773ce695a1a6fff30d68308`，在临时副本中运行
+HEAD 必须等于 `00dd9aa243f1be993000579da4210e8cdd2ab021`，在临时副本中运行
 `scripts/build-core.sh` 重建 AAR 和依赖许可；`build-info.json` 的
 `core.source` 会标明 `vendored` 或 `rebuilt`，并记录本次实际使用 AAR 的
 SHA-256。
@@ -165,24 +167,26 @@ release 固定 `debuggable=false`、`allowBackup=false`，`versionCode` 取
   `223.5.5.5`）升级为 DNS-over-TLS（TCP 853）。DoT 是一条 TCP 流，核心会像任何流量一样
   把它经隧道送达，而名称台只读取明文 UDP 53——于是名单规则永远不会被执行。App 无权修改
   该系统设置，只能决定**下发给系统的解析器地址**（配置里的 `dns` 行保持不变）：
-  - **隧道（默认）**：系统 DNS 指向出口服务器隧道网段内的转发器 `10.10.0.254`；它只监听
-    纯 UDP 53、不提供 853 DoT，由 `server/deploy-tsubasa-stream.sh` 随服务端安装
-    （`tsubasa-stream-dns-addr.service` / `tsubasa-stream-dns.service`）。查询经隧道到达
-    出口机后再转发给上游，不依赖手机侧的 Private DNS 升级。
-  - **自建**：用户填一个 IPv4 字面量，App 把系统 DNS 指向它。它必须是**用户自己在出口机或
-    隧道网段内搭的、真实可达、只提供纯 UDP 53 且不在 853 提供 DoT 的解析器**。名单未覆盖的
-    域名会被原样转发到系统提问的那个地址。**不要用 `.1`（`10.10.0.1`）：313.05 的 mesh
-    节点把隧道网段里自己旁边的第一个地址登记为内部 DNS（`beside(own)`），发往它的查询会被
-    名称台无条件判为直连，绕过所有规则与探测（真机实证 `direct:18 proxy:0 probes:0`）；
-    也不要用 `.2`（本机）与 `.3`。**
-    国内公共解析器（腾讯 `119.29.29.29` 等）虽无 DoT，但对国外域名返回污染地址，同样不可用。
+  - **默认（PUBLIC）**：系统 DNS 指向不提供 DoT 的公共解析器 UltraDNS（Vercara）
+    `156.154.70.1` 与 `156.154.71.1`（纯 UDP 53）。核心把查询**经隧道**送到服务器，
+    由服务器向上游解析——不会被沿途污染，也不会被 Android 升级为 DoT。**不需要服务端
+    转发器**：`server/deploy-tsubasa-stream.sh` 的 `install` 默认不再安装转发器。
+  - **自建（CUSTOM）**：用户填一个**自己服务器上的公网 IPv4**（任意解析器，只要 53 端口
+    以明文 UDP 回答、853 不提供合法 DoT 证书）。App 把系统 DNS 指向它，查询由手机**直连**
+    该地址、**不进隧道**，出口 IP 不会出现在 DNS 查询中。名单未覆盖的域名会被原样转发到
+    系统提问的那个地址。
+  - 旧版本持久化的 `tunnel` / `config` 值一律解码为**默认（PUBLIC）**。
+  - 服务端转发器改为**可选**：`install` 默认不安装；`upgrade` 保留已安装的；`--dns-forwarder`
+    显式安装旧式隧道内转发器（`10.10.0.254:53`，`tsubasa-stream-dns-addr.service` /
+    `tsubasa-stream-dns.service`）；`--no-dns-forwarder` 只移除带脚本标记的文件。
   - 全局上网没有名称规则，始终直接下发 `dns` 里的地址（全部流量走隧道，DoT 与否无关）。
   多 DNS 交叉验证在此不成立：实测从国内直发 UDP 53 时，Quad9/OpenDNS/AdGuard/Cloudflare/
   Google 对 `www.google.com` 的回答全部被沿途污染为 Facebook/Twitter 的 IP，投票会一致
   选中污染结果。正确的做法是按域名归属选择解析器（直连名单 → 国内解析器；其余 → 隧道内
   的干净解析），这正是名称台现在的分工。
-- **真机验证（Sony H8296，Android 10，Private DNS 自动）**：全新安装默认策略（中国直连 +
-  DNS 入口“隧道”）下，国内站直连 TTFB 0.04–0.16 s，国外站干净经出口，`google` 返回 204。
+- **真机验证（Sony H8296，Android 10，Private DNS 自动，313.05 时期）**：全新安装默认策略
+  （中国直连 + 当时默认的“隧道”DNS 入口）下，国内站直连 TTFB 0.04–0.16 s，国外站干净经出口，
+  `google` 返回 204。313.43 本次发布提供的是本地门禁结果（`artifacts/stream-android/build-info.md`）。
 
 - **旧配置拒绝**：旧服务端生成的配置可能带 `[route]`/`[names]`。App 在导入、保存或连接
   校验时一旦发现这两个表，就**拒绝**该配置并提示：
@@ -203,7 +207,7 @@ release 固定 `debuggable=false`、`allowBackup=false`，`versionCode` 取
   `route-policy`（不含密码/服务器地址；`allowBackup=false`，不参与云备份/迁移）。
   连接配置（含密码）仍在 `ProfileStore` 的 Keystore AES-256-GCM 文件中。
 - **界面**：首页为两级结构——“联网方式”二选一（全局上网 / 中国直连，默认中国直连）；
-  仅中国直连下显示“DNS 入口”（隧道默认 / 自建）和默认折叠的“高级规则”（用户规则 +
+  仅中国直连下显示“DNS 入口”（默认 / 自建）和默认折叠的“高级规则”（用户规则 +
   直连 IPv4 CIDR）。扫码预览或保存检测到旧 `[route]`/`[names]` 时直接拒绝，并提示升级
   服务端后重新生成配置。
 - 说明：`domestic = "cn"` 使用核心内置的中国 IPv4 网段表（IP 级兜底），国内**域名**由
@@ -225,7 +229,7 @@ release 固定 `debuggable=false`、`allowBackup=false`，`versionCode` 取
   QA（由 stream-qa 完成）。
 - 分流策略渲染/合并、旧表拒绝、非法规则与持久化编解码已由 JVM 单测覆盖；
   连接期间锁定在 `ProfileEditor`（ViewModel）与 UI 两层实现，未做 instrumentation
-  测试。真机已验证全新安装默认策略（中国直连 + 隧道 DNS）：国内站直连 TTFB 0.04–0.16 s、
+  测试。真机已验证全新安装默认策略（中国直连 + 当时默认的“隧道”DNS 入口，313.05 时期）：国内站直连 TTFB 0.04–0.16 s、
   国外站干净经出口、`google` 204；其它联网方式/DNS 入口组合、DNS/IPv6 不泄漏、名称规则
   与重连行为仍待 QA 验证。
 - 未启用上游新增的 `DeriveKeys`/`PrimeKeys` 与 `SetMemoryLimit`（基线也未启用），
